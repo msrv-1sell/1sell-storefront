@@ -4,7 +4,6 @@ import { buyerFetch, localReturnPath } from "../lib/buyer-session";
 import AgentGrant from "../components/AgentGrant";
 import { useToast } from "../lib/toast";
 import useSWR from 'swr'
-import { mergeCartWithUser } from "../lib/cart_client";
 import Header from "../components/Header";
 import LoginForm from "../components/LoginForm";
 import { AddressForm as SharedAddressForm } from "../components/AddressForm";
@@ -316,10 +315,6 @@ export default function AccountPage() {
       setSession(s);
       setSess(s);
       show({ type: 'success', text: `Вход через ${oauthProvider === 'google' ? 'Google' : 'VK'} выполнен` });
-      // merge guest cart → user
-      mergeCartWithUser(oauthEmail).catch((error) => {
-        console.warn('Failed to merge cart with user:', error);
-      });
       usp.delete('oauth_email');
       usp.delete('oauth_provider');
       const url = `${window.location.pathname}${usp.toString() ? '?' + usp.toString() : ''}${window.location.hash}`;

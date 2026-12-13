@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { useToast } from '../lib/toast'
 import { setSession, Session } from '../lib/session'
-import { mergeCartWithUser } from '../lib/cart_client'
 import { useAuthConfig } from '../lib/hooks/useAuthConfig'
 import { updateOAuthConfig } from '../lib/oauth_utils'
 
@@ -132,15 +131,6 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
         setSession(session)
         onLogin(session)
         show({ type: 'success', text: 'Вход выполнен успешно' })
-        
-        // Объединяем корзину гостя с пользователем
-        try {
-          await mergeCartWithUser(email)
-        } catch (error) {
-          // Игнорируем ошибки объединения корзины - это не критично
-          console.warn('Failed to merge cart with user:', error)
-        }
-        
         onClose?.()
       } else {
         show({ type: 'error', text: data.error || 'Неверный код' })
@@ -191,12 +181,6 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
         setSession(session)
         onLogin(session)
         show({ type: 'success', text: 'Вход выполнен успешно' })
-
-        try {
-          await mergeCartWithUser(email)
-        } catch (error) {
-          console.warn('Failed to merge cart with user:', error)
-        }
 
         onClose?.()
       } else {
@@ -271,13 +255,6 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
         setSession(session)
         onLogin(session)
         show({ type: 'success', text: 'Регистрация выполнена успешно' })
-        
-        try {
-          await mergeCartWithUser(email)
-        } catch (error) {
-          console.warn('Failed to merge cart with user:', error)
-        }
-        
         onClose?.()
       } else {
         show({ type: 'error', text: data.error || data.message || 'Ошибка регистрации' })

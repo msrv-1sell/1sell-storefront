@@ -269,38 +269,6 @@ export class CartClient {
     }
   }
 
-  /**
-   * Объединить корзину с пользователем
-   * Используется при логине для переноса анонимной корзины в пользовательскую
-   */
-  async mergeCartWithUser(userEmail: string, cartId?: string): Promise<CartClientResponse<void>> {
-    try {
-      const effectiveCartId = cartId || this.fallbackCartId;
-      const url = effectiveCartId 
-        ? `${this.baseUrl}/cart/merge?cart_id=${encodeURIComponent(effectiveCartId)}`
-        : `${this.baseUrl}/cart/merge`;
-      
-      const response = await fetch(url, {
-        method: 'POST',
-        credentials: 'include', // Важно для отправки cookies
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
-        body: JSON.stringify({ user: userEmail }),
-      });
-
-      return {
-        status: response.status,
-        error: response.ok ? undefined : `HTTP ${response.status}`
-      };
-    } catch (error) {
-      return {
-        status: 500,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      };
-    }
-  }
 }
 
 /**
@@ -317,16 +285,6 @@ export class CartError extends Error {
  * Устаревшие функции для обратной совместимости
  * @deprecated Используйте CartClient вместо этих функций
  */
-
-/**
- * @deprecated Используйте cartClient.mergeCartWithUser()
- */
-export async function mergeCartWithUser(userEmail: string): Promise<void> {
-  const response = await cartClient.mergeCartWithUser(userEmail);
-  if (response.error) {
-    throw new CartError(response.error, response.status);
-  }
-}
 
 /**
  * @deprecated Используйте cartClient.applyPromo()
