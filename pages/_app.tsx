@@ -30,11 +30,11 @@ export default function App({ Component, pageProps }: AppProps) {
           </Head>
           <AppearanceProvider>
             <SkipLink />
-            <LangSwitcher />
             <main id="main">
               <Component {...pageProps} />
             </main>
             {!pageProps.saleTerms && <SaleTermsFooter />}
+            <LangSwitcher />
           </AppearanceProvider>
         </CartProvider>
       </ToastProvider>
@@ -50,8 +50,10 @@ export function reportWebVitals(metric: NextWebVitalsMetric) {
 function LangSwitcher() {
   const { lang, setLang } = useI18n();
   return (
-    <div style={{ position: "fixed", bottom: 12, right: 12, background: "#fff", border: "1px solid #eee", borderRadius: 8, padding: 6 }}>
-      <button onClick={() => setLang(lang === "ru" ? "en" : "ru")}>{lang.toUpperCase()}</button>
+    <div className="language-switcher">
+      <div className="language-switcher-control">
+        <button type="button" onClick={() => setLang(lang === "ru" ? "en" : "ru")}>{lang.toUpperCase()}</button>
+      </div>
     </div>
   );
 }

@@ -8,6 +8,7 @@ interface ImageProps {
   height?: number;
   className?: string;
   style?: React.CSSProperties;
+  imageStyle?: React.CSSProperties;
   priority?: boolean;
   placeholder?: 'blur' | 'empty';
   blurDataURL?: string;
@@ -20,6 +21,7 @@ export default function SafeImage({
   height = 200, 
   className,
   style,
+  imageStyle,
   priority = false,
   placeholder = 'empty',
   blurDataURL
@@ -66,6 +68,7 @@ export default function SafeImage({
         style={{
           objectFit: 'cover',
           borderRadius: '6px',
+          ...imageStyle,
         }}
       />
       {!imageLoaded && !imageError && (

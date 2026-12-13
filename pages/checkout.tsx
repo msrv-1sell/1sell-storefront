@@ -623,7 +623,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
     <>
       <Header />
       
-      <div style={{ maxWidth: 720, margin: "0 auto", padding: 16 }}>
+      <div className="checkout" style={{ maxWidth: 720, margin: "0 auto", padding: 16 }}>
         <h1>Чекаут</h1>
       {!loggedIn && (
         <div style={{ marginBottom: 12, padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
@@ -660,13 +660,13 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
         <div className="sf-card" style={{ marginBottom: 12 }}>
           <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 8 }}>
             {cart.items.map((i) => (
-              <li key={i.productId} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 8, alignItems: 'center' }}>
+              <li key={i.productId} className="checkout-item-row">
                 <div>
                   <div style={{ fontWeight: 600 }}>{i.title}</div>
                   {i.variantLabel && <small style={{ color: '#6b7280' }}>{i.variantLabel}</small>}
                 </div>
-                <div style={{ textAlign: 'right', minWidth: 80 }}>{typeof i.price === 'number' ? formatSaleAmount(i.price) : '—'}</div>
-                <div style={{ textAlign: 'right', minWidth: 80 }}>x {i.qty}</div>
+                <div>{typeof i.price === 'number' ? formatSaleAmount(i.price) : '—'}</div>
+                <div>x {i.qty}</div>
               </li>
             ))}
           </ul>
@@ -685,7 +685,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
           {fulfillmentMethod === 'pickup' && <p>{options.pickup}</p>}
         </div>}
       </fieldset>}
-      <section style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
+      <section className="checkout-fields">
         <div>
           <label htmlFor="checkout-name" style={{ display: 'block', fontWeight: 600 }}>Имя</label>
           <input id="checkout-name" value={name} onChange={(e) => setName(e.target.value)} style={{ width: '100%', padding: 8, borderColor: submitted && name.trim().length < 2 ? '#b00' : undefined }} />
@@ -695,7 +695,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
           <label htmlFor="checkout-email" style={{ display: 'block', fontWeight: 600 }}>Email</label>
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
             <input id="checkout-email" value={email} onChange={(e) => setEmail(e.target.value)} disabled={loggedIn}
-                   style={{ flex: 1, padding: 8, background: loggedIn ? '#f3f4f6' : undefined, color: loggedIn ? '#6b7280' : undefined, borderColor: (!loggedIn && (submitted || email) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) ? '#b00' : undefined }} />
+                   style={{ flex: 1, minWidth: 0, padding: 8, background: loggedIn ? '#f3f4f6' : undefined, color: loggedIn ? '#6b7280' : undefined, borderColor: (!loggedIn && (submitted || email) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) ? '#b00' : undefined }} />
             {!loggedIn && (
               <a href="/account?redirect=/checkout" style={{ padding: '8px 12px', fontSize: 14, color: '#2563eb', textDecoration: 'none', whiteSpace: 'nowrap', alignSelf: 'center' }}>
                 Войти
@@ -709,8 +709,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
           <label style={{ display: 'block', fontWeight: 600 }}>Телефон</label>
           <input value={phone} onChange={(e) => setPhone(e.target.value)} style={{ width: '100%', padding: 8 }} />
         </div>
-        <div />
-        {needsAddress && <div style={{ gridColumn: '1 / span 2', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {needsAddress && <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 12 }}>
           <label style={{ display: 'block', fontWeight: 600 }}>Адрес</label>
           {loggedIn ? (
             <>
@@ -863,7 +862,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
                     }}
                     style={{ width: '100%', padding: 8, marginBottom: 6, borderColor: submitted && !line1 ? '#b00' : undefined }}
                   />
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div className="checkout-address-parts">
                     <input
                       placeholder="Город"
                       value={city}

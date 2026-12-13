@@ -82,14 +82,13 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
       top: 0,
       zIndex: 100
     }}>
-      <div className={appearance ? 'store-appearance-header-row' : undefined} style={{
+      <div className="storefront-header-row" style={{
         maxWidth: 1200,
         margin: '0 auto',
         padding: '0 16px',
         display: 'flex',
         alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 24
+        justifyContent: 'space-between'
       }}>
         {/* Логотип */}
         <Link href="/" className="store-appearance-brand" style={{ textDecoration: 'none', color: 'inherit' }}>
@@ -104,7 +103,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
         </Link>
 
         {/* Поиск - по центру */}
-        <form onSubmit={handleSearch} style={{ flex: 1, maxWidth: 600, margin: '0 auto' }}>
+        <form className="storefront-search" onSubmit={handleSearch}>
           <div style={{ position: 'relative' }}>
             <input
               type="text"
@@ -114,7 +113,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
               placeholder="Поиск по сайту"
               style={{
                 width: '100%',
-                padding: '12px 16px',
+                padding: '12px 44px 12px 16px',
                 border: '2px solid #e5e7eb',
                 borderRadius: 8,
                 fontSize: 16,

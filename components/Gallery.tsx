@@ -55,7 +55,7 @@ export default function Gallery({
           alt={alt} 
           width={400} 
           height={300}
-          style={{ borderRadius: 8 }}
+          style={{ borderRadius: 8, width: '100%', height: 'auto', aspectRatio: '4/3' }}
         />
       </div>
     );
@@ -92,8 +92,10 @@ export default function Gallery({
             borderRadius: 8,
             width: '100%',
             height: 'auto',
-            aspectRatio: '4/3'
+            aspectRatio: '4/3',
+            background: '#f9fafb',
           }}
+          imageStyle={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }}
         />}
         {items.length > 1 && !videoSelected && (
           <div 

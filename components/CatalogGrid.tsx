@@ -32,7 +32,7 @@ export default function CatalogGrid({ products, onAddToCart, onAdd, isLoading }:
   }
 
   return (
-        <ul style={{ listStyle: "none", padding: 0, display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 20 }}>
+        <ul className="catalog-products">
       {products.map((p) => {
         const id = (p as any).id || (p as any).external_id || "";
         // Приоритет: primary_image_url > первое изображение из массива images

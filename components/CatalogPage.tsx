@@ -252,7 +252,7 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
       />
       
       {/* Двухколоночный layout */}
-      <div style={{ display: 'grid', gridTemplateColumns: '280px 1fr', gap: 32 }}>
+      <div className="catalog-layout">
         {/* Левая панель - фильтры */}
         <aside>
           <SidebarFilters
@@ -264,12 +264,11 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
             onCategorySelect={handleCategorySelect}
             initialFilters={dynamicFilters}
             facets={facets} // Передаем фасеты
+            className="catalog-filters"
             style={{
               backgroundColor: '#f9fafb',
               padding: 20,
-              borderRadius: 8,
-              position: 'sticky',
-              top: 100
+              borderRadius: 8
             }}
           />
         </aside>
@@ -277,7 +276,7 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
         {/* Правая панель - товары */}
         <main>
           {/* Панель управления */}
-          <div style={{ 
+          <div className="catalog-controls" style={{
             display: 'flex', 
             gap: 16, 
             marginBottom: 24, 
@@ -363,6 +362,7 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
                 display: "flex", 
                 justifyContent: "center", 
                 alignItems: "center", 
+                flexWrap: "wrap",
                 gap: 16, 
                 marginTop: 32 
               }}>

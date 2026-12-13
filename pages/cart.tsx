@@ -34,7 +34,7 @@ export default function CartPage() {
       ) : (
         <div className="sf-card" style={{ display: "grid", gap: 12 }}>
           {items.map((i) => (
-            <div key={i.productId} style={{ display: "grid", gridTemplateColumns: "1fr auto auto auto", gap: 8, alignItems: "center" }}>
+            <div key={i.productId} className="cart-item-row">
               <div>
                 <div style={{ fontWeight: 600 }}>{i.title}</div>
                 {i.variantLabel && <div style={{ color: '#475569', fontSize: 14 }}>{i.variantLabel}</div>}
@@ -50,7 +50,7 @@ export default function CartPage() {
                 style={{ width: 72 }}
                 disabled={isLoading}
               />
-              <div style={{ textAlign: "right", minWidth: 100 }}>
+              <div className="cart-item-total">
                 {typeof i.price === "number" ? (i.price * i.qty).toFixed(2) : "—"} ₽
               </div>
               <Button onClick={() => remove(i.productId)} disabled={isLoading}>
@@ -58,7 +58,7 @@ export default function CartPage() {
               </Button>
             </div>
           ))}
-          <div style={{ display: "flex", gap: 8, alignItems: 'center' }}>
+          <div className="cart-promo">
             <input 
               value={promo} 
               onChange={(e) => setPromo(e.target.value)} 
@@ -96,7 +96,7 @@ export default function CartPage() {
             <div style={{ fontWeight: 600 }}>Итого</div>
             <div style={{ fontWeight: 700 }}>{finalTotal.toFixed(2)} ₽</div>
           </div>
-          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end" }}>
             <Button onClick={() => clear()} disabled={isLoading}>Очистить</Button>
             <a 
               href="/checkout" 

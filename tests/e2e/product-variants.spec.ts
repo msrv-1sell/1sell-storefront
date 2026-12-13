@@ -36,3 +36,124 @@ test('выбор варианта сохраняет доступный SKU, е�
   await add.click()
   await expect.poll(() => items).toMatchObject([{ offer_id: 'available-sku', qty: 1, price: 479 }])
 })
+
+for (const width of [320, 390, 768, 1280, 1479, 1724]) {
+  test(`варианты и соседние страницы помещаются при ширине ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const photo = '/media/variant-test.svg'
+    const product = { id: 'variant-layout-product', title: 'Городской рюкзак', primary_image_url: photo }
+    const longSku = 'SKU-' + 'EXTRALONG'.repeat(10)
+    const longColor = 'Синий' + 'насыщенный'.repeat(8)
+    const longVolume = 'ТРАНСПОРТИРОВОЧНЫЙ'.repeat(6)
+    const offer = (id: string, sku: string, attributes = {}) => ({
+      id, sku, product_id: product.id, attributes, available_quantity: 3, in_stock: true,
+      price: { offer_id: id, price_type: 'regular', amount: 123456.78, currency: 'RUB' },
+    })
+    const regular = offer('standard', longSku)
+    const blue = offer('blue', 'BLUE', { color: longColor, 'Объём': longVolume })
+    const items: { offer_id: string; qty: number; title: string; variant_label: string; price: number }[] = []
+    const placed = { offer_id: blue.id, qty: 1, title: product.title, variant_label: 'Цвет Синий · Объём 18 л', price: 123456.78 }
+
+    await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
+    await page.route('**/api/catalog/products?**', route => route.fulfill({ json: { items: [product], total: 1 } }))
+    await page.route(`**/api/catalog/products/${product.id}`, route => route.fulfill({ json: product }))
+    await page.route(`**/api/catalog/offers?product_id=${product.id}`, route => route.fulfill({ json: [regular, blue] }))
+    await page.route(`**${photo}`, route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="960"><rect width="960" height="960" fill="navy"/></svg>',
+    }))
+    await page.route(/\/api\/cart(?:\?.*)?$/, route => route.fulfill({ json: { id: 'guest-cart', items } }))
+    await page.route('**/api/cart/items', async route => {
+      expect(route.request().postDataJSON()).toMatchObject({ offer_id: blue.id, qty: 1 })
+      items.push(placed)
+      await route.fulfill({ status: 201, json: { id: 'guest-cart', items } })
+    })
+
+    const noHorizontalScroll = async () => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    }
+    await page.goto(`/product/${product.id}`)
+    const plainCard = page.getByRole('button', { name: /EXTRALONG/ })
+    const blueCard = page.getByRole('button', { name: /Синий.*Объём/i })
+    const add = page.getByRole('button', { name: 'В корзину', exact: true })
+    await expect(plainCard).toHaveAttribute('aria-pressed', 'true')
+    await blueCard.hover()
+    for (const card of [blueCard, plainCard]) {
+      const geometry = await card.evaluate(button => {
+        const bounds = button.getBoundingClientRect()
+        const textNodes = document.createTreeWalker(button, NodeFilter.SHOW_TEXT)
+        const fragments = []
+        while (textNodes.nextNode()) {
+          const node = textNodes.currentNode
+          if (!node.textContent?.trim()) continue
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const price = /\sRUB$/.test(node.parentElement?.textContent?.trim() ?? '')
+          fragments.push(...Array.from(range.getClientRects()).filter(rect => rect.width && rect.height)
+            .map(rect => ({ rect, price, text: node.textContent!.trim() })))
+        }
+        const escapes = fragments.filter(({ rect }) => rect.left < bounds.left + 1 || rect.top < bounds.top + 1 ||
+          rect.right > bounds.right - 1 || rect.bottom > bounds.bottom - 1).length
+        const intersections = fragments.filter(({ rect: a }, index) => fragments.slice(index + 1).some(({ rect: b }) =>
+          Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+          Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1)).length
+        const prices = fragments.filter(fragment => fragment.price)
+        const labels = fragments.filter(({ price, text }) => !price && text !== '✓')
+        const priceGap = Math.min(...prices.map(({ rect }) => rect.left)) - Math.max(...labels.map(({ rect }) => rect.right))
+        const shadows = [...button.querySelectorAll('*')].filter(el => getComputedStyle(el).boxShadow !== 'none').length
+        return { escapes, intersections, shadows, priceGap }
+      })
+      expect(geometry, 'текст и знак выбора целиком внутри карточки и без наложений').toMatchObject({
+        escapes: 0, intersections: 0, shadows: 0,
+      })
+      expect(geometry.priceGap).toBeGreaterThanOrEqual(8)
+    }
+
+    await noHorizontalScroll()
+    const image = page.getByRole('img', { name: /изображение 1/ })
+    await image.evaluate((img: HTMLImageElement) => img.decode())
+    await expect(image).toHaveCSS('object-fit', 'contain')
+    expect((await image.boundingBox())!.width).toBeLessThanOrEqual(width - 32)
+
+    const search = page.getByPlaceholder('Поиск по сайту')
+    const searchIcon = page.locator('header button[type="submit"]')
+    const inputBox = (await search.boundingBox())!
+    const iconBox = (await searchIcon.boundingBox())!
+    const reserved = Number.parseFloat(await search.evaluate(el => getComputedStyle(el).paddingRight))
+    expect(inputBox.x + inputBox.width - reserved).toBeLessThan(iconBox.x)
+
+    await plainCard.focus()
+    await page.keyboard.press('Tab')
+    await expect(blueCard).toBeFocused()
+    await page.keyboard.press('Space')
+    await expect(blueCard).toHaveAttribute('aria-pressed', 'true')
+    await expect(plainCard).toHaveAttribute('aria-pressed', 'false')
+    await plainCard.click({ position: { x: 6, y: 6 } })
+    await expect(plainCard).toHaveAttribute('aria-pressed', 'true')
+    await blueCard.press('Enter')
+    await expect(blueCard).toHaveAttribute('aria-pressed', 'true')
+    await expect(add).toBeEnabled()
+    await add.scrollIntoViewIfNeeded()
+    const language = page.getByRole('button', { name: /^(RU|EN)$/ })
+    for (const offset of [-120, 0, 120]) {
+      await page.evaluate(delta => window.scrollBy(0, delta), offset)
+      const button = (await add.boundingBox())!
+      const control = (await language.boundingBox())!
+      const overlap = button.x < control.x + control.width && button.x + button.width > control.x &&
+        button.y < control.y + control.height && button.y + button.height > control.y
+      expect(overlap).toBe(false)
+    }
+    await add.click()
+    await expect.poll(() => items).toEqual([placed])
+    await page.goto('/cart')
+    await expect(page.getByText(placed.variant_label)).toBeVisible()
+    await noHorizontalScroll()
+    await page.getByRole('link', { name: 'Перейти к оформлению' }).click()
+    await expect(page.getByText(placed.variant_label)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Создать заказ' })).toBeVisible()
+    await noHorizontalScroll()
+    await page.goto('/catalog')
+    await expect(page.getByRole('link', { name: product.title })).toBeVisible()
+    await noHorizontalScroll()
+  })
+}
