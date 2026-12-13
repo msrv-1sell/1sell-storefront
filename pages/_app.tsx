@@ -25,7 +25,6 @@ export default function App({ Component, pageProps }: AppProps) {
           <Head>
             {process.env.NEXT_PUBLIC_CORE_API_BASE_URL && require('react').createElement('link', { rel: 'preconnect', href: process.env.NEXT_PUBLIC_CORE_API_BASE_URL })}
             {/* Use createElement in dev to avoid jsxDEV edge in some toolchains */}
-            {require('react').createElement('link', { rel: 'manifest', href: '/manifest.json' })}
             {require('react').createElement('meta', { name: 'theme-color', content: '#111827' })}
           </Head>
           <AppearanceProvider>

@@ -20,6 +20,10 @@ export async function proxy(request: NextRequest) {
   }
   const { pathname } = request.nextUrl
 
+  if (pathname === '/favicon.svg' || pathname === '/manifest.json' || pathname === '/favicon.ico') {
+    return NextResponse.next()
+  }
+
   // Buyer and guest data are authorized by Core after the shell loads.
   if (/^\/(?:agent-checkout\/quotes|orders|guest-orders)\/[^/]+\/?$/.test(pathname)) {
     return NextResponse.next()
@@ -37,7 +41,6 @@ export async function proxy(request: NextRequest) {
     '/api/auth',
     '/api/catalog',
     '/_next',
-    '/favicon.ico',
     '/robots.txt',
     '/sitemap.xml'
   ]
@@ -84,8 +87,7 @@ export const config = {
      * - api (API routes)
      * - _next/static (static files)
      * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
      */
-    '/((?!api|_next/static|_next/image|favicon.ico).*)',
+    '/((?!api|_next/static|_next/image).*)',
   ],
 }

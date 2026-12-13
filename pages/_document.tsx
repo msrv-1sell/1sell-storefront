@@ -5,9 +5,7 @@ export default function Document() {
     <Html lang="ru">
       <Head>
         {/* Favicon */}
-        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-        <link rel="alternate icon" href="/favicon.ico" />
-        <link rel="apple-touch-icon" href="/favicon.svg" />
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
         
         {/* Base Meta Tags */}
         <meta charSet="utf-8" />
