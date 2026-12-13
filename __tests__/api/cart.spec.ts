@@ -127,14 +127,75 @@ describe('/api/cart', () => {
 
   it('возвращает 405 для неподдерживаемых методов', async () => {
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
-      method: 'DELETE' as RequestMethod,
+      method: 'PUT' as RequestMethod,
       query: { cart_id: 'test-cart-123' },
     });
 
     await cartHandler(req, res);
 
     expect(res.statusCode).toBe(405);
-    expect((res as any)._getHeaders()['allow']).toBe('GET, POST');
+    expect((res as any)._getHeaders()['allow']).toBe('GET, POST, DELETE');
+  });
+
+  it.each([
+    [{ 'if-match': 'W/"4"' }, 403],
+    [{ 'x-requested-with': 'storefront' }, 428],
+  ])('для DELETE проверяет заголовки %j', async (headers, status) => {
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({ method: 'DELETE', headers });
+    await cartHandler(req, res);
+    expect(res.statusCode).toBe(status);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('отклоняет DELETE с телом', async () => {
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: 'DELETE', body: { cart_id: 'other-cart' },
+      headers: { 'x-requested-with': 'storefront', 'if-match': 'W/"4"', 'content-length': '24' },
+    });
+    await cartHandler(req, res);
+    expect(res.statusCode).toBe(422);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([204, 409, 404])('DELETE сохраняет сессию магазина и возвращает %i без повторной попытки', async status => {
+    const domains = process.env.SAAS_VERIFIED_DOMAINS;
+    process.env.SAAS_VERIFIED_DOMAINS = '{"one.example.test":"one"}';
+    try {
+      const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+        method: 'DELETE',
+        query: { cart_id: 'other-cart' },
+        headers: {
+          host: 'one.example.test',
+          'x-requested-with': 'storefront',
+          'x-tenant-id': 'two',
+          'x-user-id': 'other-buyer',
+          'x-cart-id': 'other-cart',
+          'if-match': 'W/"4"',
+          ...(status === 204 ? {} : { authorization: 'Bearer buyer-token' }),
+        },
+      });
+      req.cookies = { guest_token: 'a'.repeat(32), cart_id: 'other-cart' };
+      mockFetch.mockResolvedValue(new Response(status === 204 ? null : '{"error":"cart_changed"}', { status }));
+      await cartHandler(req, res);
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [url, init] = mockFetch.mock.calls[0];
+      expect(url).toBe('http://core-api.test/api/v1/cart');
+      expect(init.method).toBe('DELETE');
+      expect(init.body).toBeUndefined();
+      expect(Object.fromEntries(init.headers)).toEqual({
+        accept: 'application/json',
+        cookie: 'guest_token=' + 'a'.repeat(32),
+        host: 'one.example.test',
+        'if-match': 'W/"4"',
+        ...(status === 204 ? {} : { authorization: 'Bearer buyer-token' }),
+      });
+      expect(res.statusCode).toBe(status);
+      if (status === 204) expect((res as any)._getData()).toBe('');
+    } finally {
+      if (domains === undefined) delete process.env.SAAS_VERIFIED_DOMAINS;
+      else process.env.SAAS_VERIFIED_DOMAINS = domains;
+    }
   });
 
   it('dev fallback работает без CORE_API_BASE_URL', async () => {

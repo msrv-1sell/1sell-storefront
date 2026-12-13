@@ -7,6 +7,7 @@ type Grant = {
   agent_token: string
   tenant_id: string
   expires_at: string
+  mcpUrl: string
   limit?: { max_amount: string; currency: string }
 }
 
@@ -37,7 +38,7 @@ export default function AgentGrant({ token }: { token: string }) {
       if (response.status === 401) {
         setMessage('Сессия истекла. Войдите в кабинет снова.')
       } else if (response.ok) {
-        setGrant({ ...await response.json(), limit })
+        setGrant({ ...await response.json(), limit, mcpUrl: new URL('/mcp', window.location.origin).href })
       } else {
         setMessage('Не удалось получить токен агента.')
       }
@@ -84,6 +85,7 @@ export default function AgentGrant({ token }: { token: string }) {
         <div>
           <p>Магазин {grant.tenant_id}. Токен действует до {new Date(grant.expires_at).toLocaleString('ru-RU')}.</p>
           {grant.limit && <p>Лимит на заказ {grant.limit.max_amount} {grant.limit.currency}.</p>}
+          <label>Адрес MCP <input readOnly value={grant.mcpUrl} onFocus={event => event.currentTarget.select()} /></label>
           <label>Токен агента <input readOnly value={grant.agent_token} onFocus={event => event.currentTarget.select()} /></label>
           {grant.id && <button type="button" onClick={revokeGrant} disabled={busy}>Отозвать поручение</button>}
         </div>

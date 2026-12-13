@@ -1,12 +1,12 @@
 import type { GetServerSideProps } from "next";
-import { resolveStore } from "../lib/server/store-domain";
+import { resolveStoreWithCore } from "../lib/server/store-domain";
 
 export default function RobotsTxt() {
   return null;
 }
 
 export const getServerSideProps: GetServerSideProps = async ({ req, res }) => {
-  const store = resolveStore(req.headersDistinct?.host ?? req.headers.host);
+  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host);
   if (!store) return { notFound: true };
   const base = store.hostname ? `https://${store.hostname}` : process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
   const robotsTxt = `User-agent: *

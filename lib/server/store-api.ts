@@ -2,7 +2,7 @@ import { Agent as HttpsAgent } from 'node:https'
 import { isIP } from 'node:net'
 import fetchFromNode from 'cross-fetch'
 import type { NextApiRequest, NextApiResponse } from 'next'
-import { resolveStore, type Store } from './store-domain'
+import { resolveStoreWithCore, type Store } from './store-domain'
 
 type CoreFetch = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -48,8 +48,8 @@ export function withStore(
   handler: (req: NextApiRequest, res: NextApiResponse, store: StoreApi) => unknown,
   options: { publicData?: boolean; legacyFetch?: CoreFetch; guestCart?: boolean } = {},
 ) {
-  return (req: NextApiRequest, res: NextApiResponse) => {
-    const store = resolveStore(req.headersDistinct?.host ?? req.headers?.host)
+  return async (req: NextApiRequest, res: NextApiResponse) => {
+    const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers?.host)
     if (!store) {
       res.setHeader('Cache-Control', 'private, no-store')
       return res.status(404).json({ error: 'Unknown storefront' })

@@ -37,6 +37,7 @@ export default function CartPage() {
             <div key={i.productId} style={{ display: "grid", gridTemplateColumns: "1fr auto auto auto", gap: 8, alignItems: "center" }}>
               <div>
                 <div style={{ fontWeight: 600 }}>{i.title}</div>
+                {i.variantLabel && <div style={{ color: '#475569', fontSize: 14 }}>{i.variantLabel}</div>}
                 {typeof i.price === "number" ? <small>{i.price} ₽ за шт.</small> : null}
               </div>
               <input
@@ -45,7 +46,7 @@ export default function CartPage() {
                 max={999}
                 value={i.qty}
                 onChange={(e) => update(i.productId, Math.max(1, Math.min(999, parseInt(e.target.value || "1", 10))))}
-                aria-label={`Количество для ${i.title}`}
+                aria-label={`Количество для ${i.title}${i.variantLabel ? `, ${i.variantLabel}` : ''}`}
                 style={{ width: 72 }}
                 disabled={isLoading}
               />

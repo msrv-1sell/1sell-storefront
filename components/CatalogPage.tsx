@@ -8,6 +8,7 @@ import { listCatalogProducts, getCatalogCategories, getCatalogFacets, Product, C
 import CatalogGrid from "./CatalogGrid";
 import SidebarFilters from "./SidebarFilters";
 import ActiveFilters from "./ActiveFilters";
+import StoreAssistant from "./StoreAssistant";
 
 const fetcher = async (key: string) => {
   const url = new URL(key);
@@ -240,6 +241,7 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
       <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 24, color: '#111827' }}>
         {title}
       </h1>
+      <StoreAssistant />
       
       {/* Активные фильтры */}
       <ActiveFilters

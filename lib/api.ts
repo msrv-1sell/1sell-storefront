@@ -4,6 +4,11 @@ import { z } from "zod";
 import fetch from "cross-fetch";
 import { getSession, setSession } from './session'
 
+const galleryMediaSchema = z.object({ kind: z.enum(['image', 'video']), url: z.string() });
+export type GalleryMedia = z.infer<typeof galleryMediaSchema>;
+const specificationScalar = z.union([z.string(), z.number(), z.boolean()]);
+const specificationsSchema = z.record(z.string(), z.union([specificationScalar, z.array(specificationScalar)]));
+
 export const productSchema = z
       .object({
         id: z.string().optional(),
@@ -21,9 +26,11 @@ export const productSchema = z
         category_path: z.array(z.string()).optional(),
         // Будем терпимее к значениям изображений (относительные пути/невалидные URL)
         images: z.array(z.string()).optional(),
+        gallery: z.array(galleryMediaSchema).optional(),
         // Новое поле primary_image_url из медиа-системы
         primary_image_url: z.string().optional().nullable(),
         attributes: z.record(z.string(), z.any()).optional(),
+        specifications: specificationsSchema.optional(),
         // Бэкенд иногда присылает null — допускаем
         updated_at: z.string().optional().nullable(),
         // Новое поле min_price из контракта 0.1.8
@@ -69,14 +76,16 @@ export const offerSchema = z
         }).optional(),
         // Новые поля из контракта 0.1.10
         images: z.array(z.string()).optional(),
-        videos: z.array(z.object({
+        gallery: z.array(galleryMediaSchema).optional(),
+        videos: z.array(z.union([z.string(), z.object({
           url: z.string(),
           title: z.string().optional(),
           thumbnail: z.string().optional(),
           platform: z.enum(['youtube', 'vimeo', 'direct']).optional(),
-        })).optional(),
+        })])).optional(),
         // Атрибуты оффера для фильтрации
         attributes: z.record(z.string(), z.any()).optional().nullable(),
+        specifications: specificationsSchema.optional(),
       })
       .passthrough();
 

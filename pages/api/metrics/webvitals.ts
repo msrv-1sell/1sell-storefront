@@ -2,6 +2,18 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { forwardWebVitalToSentry, initSentry } from "../../../lib/monitoring";
 import { persistWebVital } from "../../../lib/server/metrics-store";
 
+export const config = {
+  api: { bodyParser: { sizeLimit: "2kb" } },
+};
+
+function isMetricText(value: unknown, maxLength: number): value is string {
+  return typeof value === "string" && value.length <= maxLength && value.trim().length > 0;
+}
+
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
@@ -9,7 +21,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   const payload = req.body;
-  if (!payload || typeof payload !== "object") {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return res.status(400).json({ error: "Некорректное тело запроса" });
   }
 
@@ -21,12 +33,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     ts?: unknown;
   };
 
-  if (typeof name !== "string" || typeof id !== "string" || typeof value !== "number") {
-    return res.status(400).json({ error: "Отсутствуют обязательные поля метрики" });
+  if (!isMetricText(name, 64) || !isMetricText(id, 128) || !isNonNegativeNumber(value) ||
+      (label !== undefined && (typeof label !== "string" || label.length > 32)) ||
+      (ts !== undefined && !isNonNegativeNumber(ts))) {
+    return res.status(400).json({ error: "Некорректные поля метрики" });
   }
 
-  const timestamp = typeof ts === "number" ? ts : Date.now();
-  const metric = { name, value, id, label: typeof label === "string" ? label : undefined, ts: timestamp };
+  const metric = { name, value, id, label, ts: ts ?? Date.now() };
 
   try {
     persistWebVital(metric);

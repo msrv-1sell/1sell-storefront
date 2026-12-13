@@ -1,15 +1,23 @@
 import type { GetServerSideProps } from 'next'
 import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
-import OrderPayment from '../../components/OrderPayment'
+import OrderPayment, { isPaidOrRefunded } from '../../components/OrderPayment'
+import RefundSummary, { type RefundAmounts } from '../../components/RefundSummary'
 import { buyerFetch, buyerLoginHref, useBuyerToken } from '../../lib/buyer-session'
 import { useCart } from '../../lib/cart_context'
 import { validOrderId } from '../../lib/server/guest-order-session'
-import { resolveStore } from '../../lib/server/store-domain'
+import { resolveStoreWithCore } from '../../lib/server/store-domain'
 
-type Order = { id: string; status?: string; total?: number | null; currency?: string | null; payment_status?: string | null; payment_url?: string | null; items?: Array<{ sku?: string; offer_id?: string; qty?: number; price?: number }> }
+type Order = { id: string; status?: string; total?: number | null; currency?: string | null; payment_status?: string | null; payment_url?: string | null; refund_summary?: RefundAmounts | null; items?: Array<{ sku?: string; offer_id?: string; qty?: number; price?: number }> }
 
 type Props = { id: string; saas?: boolean }
+
+async function readOrder(response: Response, orderId: string): Promise<Order> {
+  const data = await response.json()
+  const id = data?.id ?? data?.order_id
+  if (id !== orderId) throw new Error('Unexpected order ID')
+  return { ...data, id }
+}
 
 function OrderDetails({ order, token, saas }: { order: Order; token: string | null; saas: boolean }) {
   const { add } = useCart()
@@ -50,17 +58,18 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
       try {
         const refreshResponse = await buyerFetch(`/api/orders/${encodeURIComponent(baseOrder.id)}`, token)
         if (refreshResponse.ok) {
-          nextOrder = await refreshResponse.json()
+          nextOrder = await readOrder(refreshResponse, baseOrder.id)
         }
       } catch {
         // Если обновление не удалось, попробуем применить данные ответа отмены
       }
 
-      if (!nextOrder && cancelPayload && typeof cancelPayload === 'object') {
-        nextOrder = { ...baseOrder, ...cancelPayload }
-      }
-
-      setCurrentOrder(nextOrder ?? { ...baseOrder })
+      setCurrentOrder(nextOrder ?? {
+        ...baseOrder,
+        ...(cancelPayload && typeof cancelPayload === 'object' && cancelPayload),
+        id: baseOrder.id,
+        refund_summary: undefined,
+      })
       setCancelMessage('Заказ отменён.')
     } catch (err: any) {
       const message = err?.message || 'Не удалось отменить заказ.'
@@ -72,7 +81,9 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
 
   const paymentSummary = <>
     <p>Статус платежа: {currentOrder.payment_status ?? '—'}</p>
-    {currentOrder.payment_url && <a href={currentOrder.payment_url}>Перейти к оплате</a>}
+    <RefundSummary summary={currentOrder.refund_summary} />
+    {currentOrder.payment_url && !isPaidOrRefunded(currentOrder.payment_status) &&
+      <a href={currentOrder.payment_url}>Перейти к оплате</a>}
   </>
 
   return (
@@ -138,8 +149,8 @@ function LoadOrder({ id, token, guestToken, login, saas }: {
           if (!signal.aborted) setStatus(response.status)
           return
         }
-        const data = await response.json()
-        if (!signal.aborted) setOrder({ ...data, id: data.id ?? data.order_id })
+        const data = await readOrder(response, id)
+        if (!signal.aborted) setOrder(data)
       } catch {
         if (!signal.aborted) setStatus(502)
       }
@@ -150,7 +161,7 @@ function LoadOrder({ id, token, guestToken, login, saas }: {
 
   if (order) return <OrderDetails order={order} token={token} saas={saas} />
   if (status === 401 && !guestToken) return <p>Сессия истекла. <a href={login}>Войдите снова</a>.</p>
-  if (status === 401 || status === 404) return <p>Заказ недоступен.</p>
+  if (status === 401 || status === 403 || status === 404) return <p>Заказ недоступен.</p>
   if (status) return <p>Не удалось загрузить заказ.</p>
   return <p>Загружаем заказ…</p>
 }
@@ -173,7 +184,7 @@ export default function OrderDetailsPage({ id, saas = false }: Props) {
 export const getServerSideProps: GetServerSideProps<Props> = async ({ params, req, res }) => {
   const id = params?.id
   if (typeof id !== 'string' || !id) return { notFound: true }
-  const store = resolveStore(req.headersDistinct?.host ?? req.headers.host)
+  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host)
   if (!store) return { notFound: true }
   res.setHeader('Cache-Control', 'private, no-store')
   return { props: { id, saas: Boolean(store.hostname) && validOrderId(id) } }

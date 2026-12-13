@@ -2,10 +2,11 @@ import { SaleTermsConsent, SellerTerms } from '../../../components/SaleTerms'
 import { formatSaleAmount, readAcceptedSaleTermsVersion, SaleTermsState } from '../../../lib/sale-terms'
 import { storeSaleTerms } from '../../../lib/server/sale-terms'
 import { createStoreApi } from '../../../lib/server/store-api'
-import { resolveStore } from '../../../lib/server/store-domain'
+import { resolveStoreWithCore } from '../../../lib/server/store-domain'
 import type { GetServerSideProps } from 'next'
 import { useEffect, useState } from 'react'
 import Header from '../../../components/Header'
+import RefundSummary, { type RefundAmounts } from '../../../components/RefundSummary'
 import { buyerFetch, buyerLoginHref, useBuyerToken } from '../../../lib/buyer-session'
 
 type Quote = {
@@ -35,6 +36,7 @@ type Purchase = {
   order_id: string
   payment_status: string
   next_action: { type: string; redirect_url?: string | null } | null
+  refund_summary?: RefundAmounts | null
 }
 
 function paymentHref(purchase?: Purchase) {
@@ -85,6 +87,7 @@ function PurchaseStatus({ endpoint, token, login, acceptedVersion }: { endpoint:
         <>
           <p role="status">{purchase.payment_status === 'succeeded' ? 'Оплата подтверждена' :
             `Статус платежа: ${purchase.payment_status}`}</p>
+          <RefundSummary summary={purchase.refund_summary} />
           {redirect && <p><a href={redirect} target="_blank" rel="noopener noreferrer">Перейти к оплате</a></p>}
           {version && <>
             <p>Заказ №{purchase.order_id} оформлен на условиях версии {version}</p>
@@ -243,7 +246,7 @@ export const getServerSideProps: GetServerSideProps<QuoteProps> = async ({ param
   const id = params?.id
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id)) return { notFound: true }
   res.setHeader('Cache-Control', 'private, no-store')
-  const store = resolveStore(req?.headersDistinct?.host ?? req?.headers.host)
+  const store = await resolveStoreWithCore(req?.headersDistinct?.host ?? req?.headers.host)
   if (!store) return { notFound: true }
   return { props: { id, saleTerms: await storeSaleTerms(createStoreApi(store)) } }
 }

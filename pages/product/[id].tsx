@@ -2,7 +2,7 @@ import Head from "next/head";
 import { useRouter } from "next/router";
 import { useState, useMemo } from "react";
 import useSWR from "swr";
-import { canOrderOffer, getProduct, getProductOffers, Product, Offer } from "../../lib/api";
+import { canOrderOffer, getProduct, getProductOffers, Product, Offer, GalleryMedia } from "../../lib/api";
 import SpecsTable from "../../components/SpecsTable";
 import OfferSelector from "../../components/OfferSelector";
 import SafeHtmlRenderer from "../../components/SafeHtmlRenderer";
@@ -14,7 +14,7 @@ import { useCart } from "../../lib/cart_context";
 
 export default function ProductPage() {
   const router = useRouter();
-  const { id } = router.query;
+  const { id, offer: requestedOffer } = router.query;
   const [selectedOfferId, setSelectedOfferId] = useState<string>();
   const { add: addToCart, isLoading: cartLoading } = useCart();
 
@@ -31,6 +31,7 @@ export default function ProductPage() {
   );
 
   const selectedOffer = offers?.find(offer => selectedOfferId !== undefined && offer.id === selectedOfferId)
+    ?? offers?.find(offer => offer.id === requestedOffer && canOrderOffer(offer))
     ?? offers?.find(offer => canOrderOffer(offer)) ?? offers?.[0];
   const canAdd = selectedOffer !== undefined && canOrderOffer(selectedOffer);
   const purchaseDisabled = cartLoading || !canAdd;
@@ -50,43 +51,13 @@ export default function ProductPage() {
     }
   };
 
-  // Объединяем изображения продукта и выбранного оффера
-  const allImages = useMemo(() => {
-    const images: string[] = [];
-    
-    // Приоритет 1: изображения выбранного оффера (если есть)
-    if (selectedOffer?.images && selectedOffer.images.length > 0) {
-      images.push(...selectedOffer.images);
-    }
-    
-    // Приоритет 2: изображения продукта (если нет изображений оффера)
-    if (images.length === 0) {
-      const productImages = product?.images || [];
-      if (productImages.length > 0) {
-        images.push(...productImages);
-      }
-    }
-    
-    // Приоритет 3: основное изображение продукта (если нет других изображений)
-    if (images.length === 0 && product?.primary_image_url) {
-      images.push(product.primary_image_url);
-    }
-    
-    // Добавляем остальные изображения продукта, если они не дублируются
-    const productImages = product?.images || [];
-    const primaryImage = product?.primary_image_url;
-    
-    if (primaryImage && !images.includes(primaryImage)) {
-      images.push(primaryImage);
-    }
-    
-    productImages.forEach(img => {
-      if (img && !images.includes(img)) {
-        images.push(img);
-      }
-    });
-    
-    return images;
+  const media = useMemo(() => {
+    const photos = (urls: string[] = []): GalleryMedia[] => urls.map(url => ({ kind: 'image', url }));
+    const variantItems = selectedOffer?.gallery ?? photos(selectedOffer?.images);
+    const productItems = product?.gallery ?? photos(product?.images);
+    const cover = product?.primary_image_url;
+    const items = [...variantItems, ...productItems, ...photos(cover ? [cover] : [])];
+    return Array.from(new Map(items.filter(item => item.url).map(item => [item.url, item])).values());
   }, [selectedOffer, product]);
 
   if (productError || offersError) {
@@ -174,7 +145,8 @@ export default function ProductPage() {
           {/* Левая колонка - медиа-галерея */}
           <div>
             <Gallery
-              images={allImages}
+              key={selectedOffer?.id ?? product.id}
+              items={media}
               alt={product.title}
               style={{ width: '100%' }}
             />
@@ -281,15 +253,15 @@ export default function ProductPage() {
         <div className="product-specs-grid">
           {/* Характеристики товара */}
           <SpecsTable
-            attributes={product.attributes || {}}
+            attributes={product.specifications ?? product.attributes ?? {}}
             title="Характеристики товара"
           />
 
           {/* Атрибуты выбранного офера */}
           {selectedOffer && (
             <SpecsTable
-              attributes={selectedOffer.attributes || {}}
-              title="Атрибуты выбранного варианта"
+              attributes={selectedOffer.specifications ?? selectedOffer.attributes ?? {}}
+              title="Характеристики варианта"
             />
           )}
         </div>

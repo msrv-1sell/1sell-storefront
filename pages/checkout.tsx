@@ -3,7 +3,7 @@ import { SaleTermsConsent, SellerTerms } from "../components/SaleTerms";
 import { formatSaleAmount, SaleTermsState } from "../lib/sale-terms";
 import { storeSaleTerms } from "../lib/server/sale-terms";
 import { createStoreApi } from "../lib/server/store-api";
-import { resolveStore } from "../lib/server/store-domain";
+import { resolveStoreWithCore } from "../lib/server/store-domain";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createOrder, Order, createPaymentIntent, confirmPayment } from "../lib/api";
 import { useRouter } from "next/router";
@@ -82,7 +82,7 @@ type CheckoutProps = { saleTerms?: SaleTermsState; saas?: boolean };
 
 export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ req, res }) => {
   res.setHeader("Cache-Control", "private, no-store");
-  const store = resolveStore(req?.headersDistinct?.host ?? req?.headers.host);
+  const store = await resolveStoreWithCore(req?.headersDistinct?.host ?? req?.headers.host);
   if (!store) return { notFound: true };
   return { props: { saas: Boolean(store.hostname), saleTerms: await storeSaleTerms(createStoreApi(store)) } };
 };
@@ -101,6 +101,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
   const router = useRouter();
   const { cart, clear, isLoading: cartLoading } = useCart();
   const orderAttempt = useRef<string | null>(null);
+  const submittingOrder = useRef(false);
   const [result, setResult] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -293,6 +294,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (submittingOrder.current) return;
     setError(null);
     setResult(null);
     if (!termsReady) {
@@ -327,6 +329,8 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
       setError(loggedIn ? "Выберите или добавьте адрес доставки" : "Заполните адрес");
       return;
     }
+    submittingOrder.current = true;
+    let orderCreated = false;
     setLoading(true);
     try {
       // Приводим к контракту Core API: id/status/channel/total/items[{offer_id, qty, price}]
@@ -403,6 +407,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
       }
       let acceptedVersion: string | undefined;
       const order = await createOrder(orderPayload, version => { acceptedVersion = version; });
+      orderCreated = true;
       orderAttempt.current = null;
       setResult(order);
       // Очистка корзины и редирект на страницу статуса заказа
@@ -419,7 +424,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
           // The order and its acceptance are already saved on the server.
         }
       }
-      clear();
+      await clear(itemsNormalized);
       try {
         await router.push(target);
       } catch {
@@ -428,6 +433,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
     } catch (err: any) {
       setError(String(err?.message || err));
     } finally {
+      if (!orderCreated) submittingOrder.current = false;
       setLoading(false);
     }
   }
@@ -642,7 +648,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
           <>
             Товаров: {cart.items.length}{cart.total != null ? `, сумма: ${cart.total}` : ''}
             {cart.items.length > 0 && (
-              <button onClick={clear} style={{ marginLeft: 8 }}>Очистить корзину</button>
+              <button type="button" onClick={() => void clear()} disabled={loading} style={{ marginLeft: 8 }}>Очистить корзину</button>
             )}
           </>
         )}
@@ -657,7 +663,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
               <li key={i.productId} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 8, alignItems: 'center' }}>
                 <div>
                   <div style={{ fontWeight: 600 }}>{i.title}</div>
-                  <small style={{ color: '#6b7280' }}>SKU: {i.productId}</small>
+                  {i.variantLabel && <small style={{ color: '#6b7280' }}>{i.variantLabel}</small>}
                 </div>
                 <div style={{ textAlign: 'right', minWidth: 80 }}>{typeof i.price === 'number' ? formatSaleAmount(i.price) : '—'}</div>
                 <div style={{ textAlign: 'right', minWidth: 80 }}>x {i.qty}</div>
@@ -908,7 +914,7 @@ export default function CheckoutPage({ saleTerms, saas }: CheckoutProps) {
               Оплата через провайдера
             </button>
           </>}
-          <button type="submit" disabled={loading || !canAct || !termsReady || (needsAddress && loggedIn && (showNewAddressForm || addressesLoading))} style={{ padding: "8px 12px" }}>
+          <button type="submit" disabled={loading || Boolean(result) || !canAct || !termsReady || (needsAddress && loggedIn && (showNewAddressForm || addressesLoading))} style={{ padding: "8px 12px" }}>
             {loading ? "Отправка..." : "Создать заказ"}
           </button>
         </div>

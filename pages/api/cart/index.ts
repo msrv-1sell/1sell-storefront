@@ -5,6 +5,7 @@ import legacyFetch from 'cross-fetch';
  * Cart API proxy to Core with cookie-first approach
  * GET /api/cart - получить текущую корзину
  * POST /api/cart - заменить всю корзину
+ * DELETE /api/cart - очистить текущую корзину по If-Match
  * 
  * Поддерживает:
  * - Cookie-first подход (HttpOnly cookies для cart_id)
@@ -22,10 +23,18 @@ export default withStore(async (req, res, store) => {
 
   // Для GET cart_id опционален — backend сам определит корзину по cookie/сессии
 
-  // Только GET и POST поддерживаются
-  if (req.method !== 'GET' && req.method !== 'POST') {
-    res.setHeader('Allow', 'GET, POST');
+  if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
+    res.setHeader('Allow', 'GET, POST, DELETE');
     return res.status(405).end('Method Not Allowed');
+  }
+
+  if (req.method === 'DELETE') {
+    if (req.headers['x-requested-with'] !== 'storefront') return res.status(403).end();
+    if (!req.headers['if-match']) return res.status(428).end();
+    if (Number(req.headers['content-length']) > 0 ||
+        (req.headers['transfer-encoding'] && req.body !== undefined && req.body !== '')) {
+      return res.status(422).json({ error: 'cart_clear_has_body' });
+    }
   }
 
   if (!base) {
@@ -52,10 +61,8 @@ export default withStore(async (req, res, store) => {
     }
 
     // Подготовка заголовков для проксирования
-    const headers: HeadersInit = {
-      'content-type': 'application/json',
-      'accept': 'application/json',
-    };
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (req.method !== 'DELETE') headers['content-type'] = 'application/json';
 
     // Проксируем Idempotency-Key для POST
     if (req.method === 'POST' && req.headers['idempotency-key']) {
@@ -72,17 +79,13 @@ export default withStore(async (req, res, store) => {
       headers['Authorization'] = String(req.headers.authorization);
     }
 
-    const upstream = await store.fetchCore(url.toString(), {
+    let upstream = await store.fetchCore(url.toString(), {
       method: req.method,
       headers,
       body: req.method === 'POST' ? JSON.stringify(req.body ?? {}) : undefined,
     });
 
-    // Проксируем ETag обратно клиенту
-    const etag = upstream.headers.get('etag');
-    if (etag) {
-      res.setHeader('ETag', etag);
-    }
+    if (upstream.status === 204) return res.status(204).end();
 
     let text = await upstream.text();
     let status = upstream.status;
@@ -92,13 +95,13 @@ export default withStore(async (req, res, store) => {
       res.setHeader('Set-Cookie', `cart_id=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`);
       const retryUrl = new URL(upstreamUrl);
       // без cart_id
-      const retryUpstream = await store.fetchCore(retryUrl.toString(), {
+      upstream = await store.fetchCore(retryUrl.toString(), {
         method: req.method,
         headers,
         body: req.method === 'POST' ? JSON.stringify(req.body ?? {}) : undefined,
       });
-      text = await retryUpstream.text();
-      status = retryUpstream.status;
+      text = await upstream.text();
+      status = upstream.status;
     }
 
     // Обрабатываем cookie для cart_id при успешном ответе
@@ -112,6 +115,16 @@ export default withStore(async (req, res, store) => {
         }
       } catch (e) {
         // Игнорируем ошибки парсинга JSON
+      }
+    }
+
+    const etag = upstream.headers.get('etag');
+    if (etag) {
+      res.setHeader('ETag', etag);
+      if (req.method === 'GET' && status === 200) {
+        // Next's res.json() and res.send() generate their own ETag.
+        res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
+        return res.status(status).end(text);
       }
     }
 

@@ -4,6 +4,7 @@ import { createRoot, Root } from 'react-dom/client'
 import AgentGrant from '../components/AgentGrant'
 import QuotePage from '../pages/agent-checkout/quotes/[id]'
 import OrderDetailsPage from '../pages/orders/[id]'
+import CheckoutReturn from '../pages/checkout/return'
 import { localReturnPath } from '../lib/buyer-session'
 import { setSession } from '../lib/session'
 
@@ -15,6 +16,9 @@ jest.mock('next/router', () => ({ useRouter: () => mockRouter }))
 const quoteEndpoint = '/api/agent-checkout/quotes/quote-1'
 const purchaseEndpoint = quoteEndpoint + '/purchase'
 const buyer = { email: 'buyer@example.test', token: 'opaque-core-buyer-token' }
+const partialRefund = { currency: 'RUB', refunded_amount: '250.25', pending_amount: '100.10' }
+const confirmedRefund = { currency: 'RUB', refunded_amount: '350.35', pending_amount: '0.00' }
+const fullRefund = { currency: 'RUB', refunded_amount: '1000.00', pending_amount: '0.00' }
 const quote = {
   tenant_id: 'demo-shop',
   items: [{ offer_id: 'offer-1', sku: 'SKU-1', qty: '2', unit_price: '110.00', total: '220.00' }],
@@ -75,7 +79,9 @@ describe('Покупка через агента', () => {
       cache: 'no-store',
       headers: { authorization: `Bearer ${buyer.token}` },
     })
-    expect(container.querySelector<HTMLInputElement>('input[readonly]')?.value).toBe('agent_temporary')
+    const grantFields = Array.from(container.querySelectorAll<HTMLInputElement>('input[readonly]'), input => input.value)
+    expect(grantFields).toHaveLength(2)
+    expect(grantFields).toEqual(expect.arrayContaining(['agent_temporary', new URL('/mcp', window.location.origin).href]))
     expect(container.textContent).toContain('до 15 минут')
     expect(container.textContent).toContain(new Date(quote.expires_at).toLocaleString('ru-RU'))
     expect(JSON.stringify(localStorage)).not.toContain('agent_temporary')
@@ -173,6 +179,30 @@ describe('Покупка через агента', () => {
     expect(container.querySelector('a')?.getAttribute('href')).toBe('/orders/order-dev')
   })
 
+  it('обновляет возвраты по поручению только через GET и скрывает их после отказа в доступе', async () => {
+    const purchase = { order_id: 'order-1', payment_status: 'succeeded', next_action: null }
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { ...quote, status: 'confirmed' }))
+      .mockResolvedValueOnce(jsonResponse(200, { ...purchase, refund_summary: partialRefund }))
+      .mockResolvedValueOnce(jsonResponse(200, { ...purchase, payment_status: 'refunded', refund_summary: fullRefund }))
+      .mockResolvedValueOnce(jsonResponse(401, { refund_summary: partialRefund }))
+    await act(async () => root.render(<QuotePage id="quote-1" />))
+    expect(container.textContent).toContain('Возвращено: 250.25 RUB')
+    expect(container.textContent).toContain('Возврат в обработке: 100.10 RUB')
+
+    await act(async () => container.querySelector('button')!.click())
+    expect(container.textContent).toContain('Возвращено: 1000.00 RUB')
+    expect(container.textContent).not.toContain('Возврат в обработке')
+    expect(container.textContent).not.toContain('Перейти к оплате')
+
+    await act(async () => container.querySelector('button')!.click())
+    expect(container.textContent).toContain('чтобы проверить покупку')
+    expect(container.textContent).not.toContain('Возвращено')
+    expect(container.textContent).not.toContain('Возврат в обработке')
+    expect(fetchMock.mock.calls.slice(1).map(([url, init]) => [url, init.method])).toEqual(
+      Array(3).fill([purchaseEndpoint, 'GET']),
+    )
+  })
+
   it('скрывает условия после отказа Core для другой сессии', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(200, quote))
       .mockResolvedValueOnce(jsonResponse(404, { error: { code: 'quote_not_found' } }))
@@ -220,7 +250,10 @@ describe('Покупка через агента', () => {
     }
     fetchMock.mockResolvedValueOnce(jsonResponse(200, { id: orderId, total: 215, items: [] }))
       .mockResolvedValueOnce(jsonResponse(200, payment))
-      .mockResolvedValueOnce(jsonResponse(200, { ...payment, payment_status: 'succeeded', reservation_state: 'consumed' }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        ...payment, payment_status: 'succeeded', reservation_state: 'consumed',
+        refund_summary: { currency: 'RUB', refunded_amount: '0.00', pending_amount: '100.10' },
+      }))
 
     await act(async () => root.render(<OrderDetailsPage id={orderId} saas />))
     expect(container.textContent).toContain('К оплате 215.00 RUB')
@@ -229,29 +262,100 @@ describe('Покупка через агента', () => {
     await act(async () => pay!.click())
 
     expect(fetchMock).toHaveBeenNthCalledWith(2, paymentEndpoint, {
-      method: 'GET', cache: 'no-store', headers: new Headers({
+      method: 'GET', cache: 'no-store', signal: expect.anything(), headers: new Headers({
         authorization: `Bearer ${buyer.token}`, 'x-requested-with': 'storefront',
       }),
     })
     expect(fetchMock).toHaveBeenNthCalledWith(3, paymentEndpoint, {
-      method: 'POST', cache: 'no-store', headers: new Headers({
+      method: 'POST', cache: 'no-store', signal: expect.anything(), headers: new Headers({
         authorization: `Bearer ${buyer.token}`, 'x-requested-with': 'storefront',
       }),
     })
     expect(container.textContent).toContain('Оплата подтверждена')
     expect(container.textContent).not.toContain('Перейти к оплате')
+    expect(container.textContent).not.toContain('К оплате')
+    expect(container.textContent).toContain('Возврат в обработке: 100.10 RUB')
+    expect(container.textContent).not.toContain('Возвращено')
   })
 
-  it('оставляет сводку оплаты у SaaS-заказа без сохранённого резерва', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(200, { id: 'legacy-order', payment_status: 'succeeded', items: [] }))
+  it('показывает возвраты из карточки агентского заказа при 404 от проверки оплаты', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, {
+      id: 'legacy-order', payment_status: 'succeeded', items: [], refund_summary: partialRefund,
+      payment_url: 'https://payment.example.test/old-link',
+    }))
       .mockResolvedValueOnce(jsonResponse(404, {}))
 
     await act(async () => root.render(<OrderDetailsPage id="legacy-order" saas />))
 
     expect(container.textContent).toContain('Статус платежа: succeeded')
+    expect(container.textContent).toContain('Возвращено: 250.25 RUB')
+    expect(container.textContent).toContain('Возврат в обработке: 100.10 RUB')
     expect(container.textContent).not.toContain('Не удалось проверить оплату заказа')
     expect(container.textContent).not.toContain('Перейти к оплате')
   })
+
+  it('в карточке показывает только актуальные суммы из ответа проверки оплаты', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, {
+      id: 'web-order', payment_status: 'succeeded', items: [], refund_summary: partialRefund,
+    }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        order_id: 'web-order', payment_status: 'succeeded', amount: '1000.00', currency: 'RUB',
+        reservation_state: 'held', next_action: null, refund_summary: confirmedRefund,
+      }))
+      .mockResolvedValueOnce(jsonResponse(404, { refund_summary: partialRefund }))
+    await act(async () => root.render(<OrderDetailsPage id="web-order" saas />))
+    expect(container.textContent?.match(/Возвращено: 350\.35 RUB/g)).toHaveLength(1)
+    expect(container.textContent).not.toContain('250.25')
+    expect(container.textContent).not.toContain('Возврат в обработке')
+    expect(container.textContent).not.toContain('К оплате')
+    expect(container.textContent).not.toContain('Перейти к оплате')
+
+    await act(async () => container.querySelector('button')!.click())
+    expect(container.textContent).toContain('Не удалось проверить оплату заказа')
+    expect(container.textContent).not.toContain('Возвращено')
+  })
+
+  it.each([401, 403, 404, 200])('не показывает чужие суммы из ответа карточки со статусом %i', async status => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(status, { id: 'other-order', refund_summary: fullRefund }))
+    await act(async () => root.render(<OrderDetailsPage id="web-order" saas />))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(container.textContent).not.toContain('Возвращено')
+    expect(container.textContent).not.toContain('other-order')
+  })
+
+  it('отбрасывает запоздалый ответ при смене заказа и очищает суммы при смене сессии', async () => {
+    const payment = { payment_status: 'succeeded', amount: '1000.00', currency: 'RUB', next_action: null }
+    let finishFirstRequest!: (response: ReturnType<typeof jsonResponse>) => void
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishFirstRequest = resolve }))
+      .mockResolvedValueOnce(jsonResponse(200, { ...payment, order_id: 'order-b', refund_summary: confirmedRefund }))
+      .mockResolvedValueOnce(jsonResponse(403, { refund_summary: fullRefund }))
+
+    await act(async () => root.render(<CheckoutReturn orderId="order-a" />))
+    await act(async () => root.render(<CheckoutReturn orderId="order-b" />))
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+    await act(async () => finishFirstRequest(jsonResponse(200, { ...payment, order_id: 'order-a', refund_summary: partialRefund })))
+    expect(container.textContent).toContain('Возвращено: 350.35 RUB')
+    expect(container.textContent).not.toContain('250.25')
+
+    await act(async () => setSession({ ...buyer, token: 'other-buyer' }))
+    expect(fetchMock.mock.calls[2][1].headers.get('authorization')).toBe('Bearer other-buyer')
+    expect(container.textContent).toContain('Не удалось проверить оплату заказа')
+    expect(container.textContent).not.toContain('Возвращено')
+  })
+
+  it.each([null, undefined, { ...fullRefund, refunded_amount: '0.00' }])(
+    'скрывает строки для пустой сводки %p на гостевом пути', async refund => {
+      setSession(null)
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, {
+        order_id: 'guest-order', payment_status: 'succeeded', amount: '1000.00', currency: 'RUB',
+        ...(refund !== undefined && { refund_summary: refund }),
+      }))
+      await act(async () => root.render(<CheckoutReturn orderId="guest-order" />))
+      expect(fetchMock.mock.calls[0][1].headers.has('authorization')).toBe(false)
+      expect(container.textContent).toContain('Оплата подтверждена')
+      expect(container.textContent).not.toMatch(/Возвращено|Возврат в обработке|К оплате/)
+    },
+  )
 
   it('открывает гостевой заказ по токену ссылки', async () => {
     setSession(null)

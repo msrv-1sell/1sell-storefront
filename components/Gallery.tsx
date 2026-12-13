@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
 import SafeImage from './Image';
+import type { GalleryMedia } from '../lib/api';
 
 interface GalleryProps {
-  images?: string[];
+  items: GalleryMedia[];
   alt: string;
   className?: string;
   style?: React.CSSProperties;
@@ -10,8 +11,8 @@ interface GalleryProps {
   enableZoom?: boolean;
 }
 
-export default function Gallery({ 
-  images = [], 
+export default function Gallery({
+  items,
   alt, 
   className, 
   style,
@@ -29,11 +30,11 @@ export default function Gallery({
       switch (e.key) {
         case 'ArrowLeft':
           e.preventDefault();
-          setSelectedIndex(prev => prev > 0 ? prev - 1 : images.length - 1);
+          setSelectedIndex(prev => prev > 0 ? prev - 1 : items.length - 1);
           break;
         case 'ArrowRight':
           e.preventDefault();
-          setSelectedIndex(prev => prev < images.length - 1 ? prev + 1 : 0);
+          setSelectedIndex(prev => prev < items.length - 1 ? prev + 1 : 0);
           break;
         case 'Escape':
           e.preventDefault();
@@ -44,9 +45,9 @@ export default function Gallery({
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isZoomed, images.length]);
+  }, [isZoomed, items.length]);
 
-  if (images.length === 0) {
+  if (items.length === 0) {
     return (
       <div className={className} style={style}>
         <SafeImage 
@@ -60,7 +61,10 @@ export default function Gallery({
     );
   }
 
-  const selectedImage = images[selectedIndex];
+  const activeIndex = Math.min(selectedIndex, items.length - 1);
+  const selected = items[activeIndex];
+  const videoLabel = `${alt} - видео ${activeIndex + 1}`;
+  const videoSelected = selected.kind === 'video';
 
   return (
     <div className={className} style={style}>
@@ -68,26 +72,30 @@ export default function Gallery({
       <div 
         style={{ 
           position: 'relative', 
-          cursor: 'pointer',
+          cursor: videoSelected || !enableZoom ? 'auto' : 'pointer',
           borderRadius: 8,
           overflow: 'hidden'
         }}
-        onClick={() => setIsZoomed(!isZoomed)}
+        onClick={!videoSelected && enableZoom ? () => setIsZoomed(true) : undefined}
       >
-        <SafeImage 
-          src={selectedImage} 
-          alt={`${alt} - изображение ${selectedIndex + 1}`} 
+        {videoSelected ? (!isZoomed && <video key={selected.url} src={selected.url} aria-label={videoLabel}
+          controls playsInline preload="metadata"
+          style={{ display: 'block', width: '100%', aspectRatio: '4/3', borderRadius: 8, background: '#111827' }} />)
+          : <SafeImage
+          key={selected.url}
+          src={selected.url}
+          alt={`${alt} - изображение ${activeIndex + 1}`}
           width={600} 
           height={450}
-          priority={selectedIndex === 0}
+          priority={activeIndex === 0}
           style={{ 
             borderRadius: 8,
             width: '100%',
             height: 'auto',
             aspectRatio: '4/3'
           }}
-        />
-        {images.length > 1 && (
+        />}
+        {items.length > 1 && !videoSelected && (
           <div 
             style={{
               position: 'absolute',
@@ -100,13 +108,13 @@ export default function Gallery({
               fontSize: '12px'
             }}
           >
-            {selectedIndex + 1} / {images.length}
+            {activeIndex + 1} / {items.length}
           </div>
         )}
       </div>
 
       {/* Миниатюры */}
-      {images.length > 1 && showThumbnails && (
+      {items.length > 1 && showThumbnails && (
         <div 
           className="gallery-thumbnails"
           style={{ 
@@ -117,24 +125,31 @@ export default function Gallery({
             paddingBottom: 4
           }}
         >
-          {images.map((image, index) => (
-            <div
-              key={index}
+          {items.map((item, index) => {
+            const isVideo = item.kind === 'video';
+            const label = `${alt} - ${isVideo ? 'видео' : 'миниатюра'} ${index + 1}`;
+            return <button type="button"
+              key={item.url}
+              aria-pressed={activeIndex === index}
+              aria-label={label}
               style={{
                 flex: '0 0 auto',
                 cursor: 'pointer',
                 borderRadius: 4,
                 overflow: 'hidden',
-                border: selectedIndex === index ? '2px solid #2563eb' : '2px solid transparent',
-                opacity: selectedIndex === index ? 1 : 0.7,
+                border: activeIndex === index ? '2px solid #2563eb' : '2px solid transparent',
+                opacity: activeIndex === index ? 1 : 0.7,
                 transition: 'opacity 0.2s, border-color 0.2s',
-                minWidth: '60px'
+                minWidth: '60px',
+                padding: 0,
+                color: isVideo ? '#fff' : undefined,
+                background: isVideo ? '#111827' : 'transparent'
               }}
               onClick={() => setSelectedIndex(index)}
             >
-              <SafeImage 
-                src={image} 
-                alt={`${alt} - миниатюра ${index + 1}`} 
+              {isVideo ? <span aria-hidden="true">▶ Видео</span> : <SafeImage
+                src={item.url}
+                alt={label}
                 width={80} 
                 height={60}
                 style={{
@@ -142,9 +157,9 @@ export default function Gallery({
                   height: 'auto',
                   aspectRatio: '4/3'
                 }}
-              />
-            </div>
-          ))}
+              />}
+            </button>;
+          })}
         </div>
       )}
 
@@ -176,7 +191,7 @@ export default function Gallery({
             height: '100%'
           }}>
             {/* Кнопка предыдущего изображения */}
-            {images.length > 1 && (
+            {items.length > 1 && (
               <button
                 style={{
                   position: 'absolute',
@@ -207,7 +222,7 @@ export default function Gallery({
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setSelectedIndex(prev => prev > 0 ? prev - 1 : images.length - 1);
+                  setSelectedIndex(prev => prev > 0 ? prev - 1 : items.length - 1);
                 }}
               >
                 ‹
@@ -215,8 +230,11 @@ export default function Gallery({
             )}
 
             {/* Основное изображение */}
-            <img
-              src={selectedImage}
+            {videoSelected ? <video key={selected.url} src={selected.url} aria-label={videoLabel}
+              controls playsInline preload="metadata" onClick={event => event.stopPropagation()}
+              style={{ maxWidth: '100%', maxHeight: '100%' }} /> : <img
+              key={selected.url}
+              src={selected.url}
               alt={`${alt} - увеличенное изображение`}
               style={{
                 borderRadius: 8,
@@ -230,10 +248,10 @@ export default function Gallery({
                 const target = e.target as HTMLImageElement;
                 target.style.display = 'none';
               }}
-            />
+            />}
 
             {/* Кнопка следующего изображения */}
-            {images.length > 1 && (
+            {items.length > 1 && (
               <button
                 style={{
                   position: 'absolute',
@@ -264,7 +282,7 @@ export default function Gallery({
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setSelectedIndex(prev => prev < images.length - 1 ? prev + 1 : 0);
+                  setSelectedIndex(prev => prev < items.length - 1 ? prev + 1 : 0);
                 }}
               >
                 ›
@@ -308,7 +326,7 @@ export default function Gallery({
             </button>
 
             {/* Счетчик изображений */}
-            {images.length > 1 && (
+            {items.length > 1 && (
               <div
                 style={{
                   position: 'absolute',
@@ -322,7 +340,7 @@ export default function Gallery({
                   fontSize: '14px'
                 }}
               >
-                {selectedIndex + 1} / {images.length}
+                {activeIndex + 1} / {items.length}
               </div>
             )}
           </div>

@@ -62,11 +62,14 @@ test('retries creation with the same guest session and scopes that session to th
   }
   expect(upstream).toHaveBeenCalledTimes(4)
 
-  upstream.mockResolvedValueOnce(Response.json({ order_id: id, amount: '25.75', currency: 'RUB' }))
+  const refundSummary = { currency: 'RUB', refunded_amount: '250.25', pending_amount: '100.10' }
+  upstream.mockResolvedValueOnce(Response.json({ order_id: id, amount: '1000.00', currency: 'RUB', refund_summary: refundSummary }))
   const start = createMocks({ method: 'POST', query: { id }, headers, body: { amount: 1 } })
   start.req.cookies = cookies
   await payment(start.req, start.res)
   expect(start.res.statusCode).toBe(200)
+  expect(start.res.getHeader('Cache-Control')).toBe('private, no-store')
+  expect(start.res._getJSONData().refund_summary).toEqual(refundSummary)
   const [url, init] = upstream.mock.calls.slice(-1)[0]!
   expect(url).toBe(`https://core.example.test/api/v1/orders/${id}/checkout/payment`)
   expect(init?.body).toBeUndefined()

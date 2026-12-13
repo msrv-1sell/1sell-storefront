@@ -1,6 +1,7 @@
 export type CartItem = {
   productId: string;
   title: string;
+  variantLabel?: string;
   qty: number;
   price?: number;
 };

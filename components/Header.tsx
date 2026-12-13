@@ -4,6 +4,7 @@ import { useRouter } from 'next/router';
 import { useCart } from '../lib/cart_context';
 import { getSession, setSession as persistSession, Session, sessionEventName } from '../lib/session';
 import UserProfile from './UserProfile';
+import { AppearanceNavigation, useStoreAppearance } from './StoreAppearance';
 
 interface HeaderProps {
   onSearch?: (query: string) => void;
@@ -14,6 +15,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
   const [session, setSessionState] = useState<Session>(null);
   const router = useRouter();
   const { cart } = useCart();
+  const appearance = useStoreAppearance();
 
   const updateSession = useCallback(() => {
     setSessionState(getSession());
@@ -72,15 +74,15 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
   const totalSum = cart.total ?? cart.items.reduce((sum, item) => sum + (item.price || 0) * item.qty, 0);
 
   return (
-    <header style={{
-      backgroundColor: '#fff',
+    <header className={appearance ? 'store-appearance-header' : undefined} style={{
+      backgroundColor: appearance ? 'var(--appearance-surface)' : '#fff',
       borderBottom: '1px solid #e5e7eb',
       padding: '12px 0',
       position: 'sticky',
       top: 0,
       zIndex: 100
     }}>
-      <div style={{
+      <div className={appearance ? 'store-appearance-header-row' : undefined} style={{
         maxWidth: 1200,
         margin: '0 auto',
         padding: '0 16px',
@@ -90,13 +92,14 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
         gap: 24
       }}>
         {/* Логотип */}
-        <Link href="/" style={{ textDecoration: 'none', color: 'inherit' }}>
+        <Link href="/" className="store-appearance-brand" style={{ textDecoration: 'none', color: 'inherit' }}>
+          {appearance?.logo_url && <img src={appearance.logo_url} alt="" />}
           <div style={{
             fontSize: 24,
             fontWeight: 700,
-            color: '#2563eb'
+            color: appearance ? '#111827' : '#2563eb'
           }}>
-            1sell
+            {appearance?.brand ?? '1sell'}
           </div>
         </Link>
 
@@ -191,6 +194,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
           )}
         </nav>
       </div>
+      {appearance && <AppearanceNavigation settings={appearance} />}
     </header>
   );
 };

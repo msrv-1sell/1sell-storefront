@@ -5,12 +5,18 @@ const providerUrl = 'https://payment.example.test/synthetic-order'
 const buyerOrderId = 'buyer-web-order'
 const buyerToken = 'test-order-owner'
 const buyerProviderUrl = 'https://payment.example.test/buyer-order'
+const agentOrderId = 'agent-web-order'
+const agentQuoteId = 'agent-quote'
+const partialRefund = { currency: 'RUB', refunded_amount: '250.25', pending_amount: '100.10' }
+const confirmedRefund = { currency: 'RUB', refunded_amount: '350.35', pending_amount: '0.00' }
+const fullRefund = { currency: 'RUB', refunded_amount: '1000.00', pending_amount: '0.00' }
 let core: Server
 let saved: { id: string; key: string; session: string } | undefined
-let started = false
+let guestPaymentPosts = 0
 let paid = false
+let guestRefund: typeof partialRefund | null = null
 let creationRequests = 0
-let buyerStarted = false
+let buyerPaymentPosts = 0
 let buyerPaid = false
 
 test.beforeAll(async () => {
@@ -29,19 +35,42 @@ test.beforeAll(async () => {
       return json(200, { id: 'cart', items, total: items.length * 10 })
     }
 
+    const quotePath = `/api/v1/agent-checkout/quotes/${agentQuoteId}`
+    if ([quotePath, `${quotePath}/purchase`, `/api/v1/orders/${agentOrderId}`].includes(req.url ?? '')) {
+      if (req.headers.authorization !== `Bearer ${buyerToken}`) return json(401, {})
+      if (req.method !== 'GET') return json(405, {})
+      if (req.url === quotePath) return json(200, {
+        tenant_id: 'test-shop', status: 'confirmed', items: [], currency: 'RUB',
+        subtotal: '1000.00', discount: '0.00', delivery: '0.00', fees: '0.00', total: '1000.00',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      })
+      if (req.url === `${quotePath}/purchase`) return json(200, {
+        order_id: agentOrderId, payment_status: 'succeeded', next_action: null, refund_summary: partialRefund,
+      })
+      return json(200, {
+        id: agentOrderId, status: 'completed', total: 1000, currency: 'RUB', items: [],
+        payment_status: 'succeeded', refund_summary: partialRefund,
+      })
+    }
+
     const buyerOrderPath = `/api/v1/orders/${buyerOrderId}`
     if (req.url === buyerOrderPath || req.url === `${buyerOrderPath}/checkout/payment`) {
       if (req.headers.authorization !== `Bearer ${buyerToken}`) return json(401, {})
-      if (req.url === buyerOrderPath) return json(200, { id: buyerOrderId, status: 'new', items: [] })
+      if (req.url === buyerOrderPath) {
+        return json(200, {
+          id: buyerOrderId, status: 'new', items: [], refund_summary: buyerPaid ? partialRefund : null,
+        })
+      }
       if (req.method === 'POST') {
         for await (const chunk of req) if (chunk.length) return json(400, {})
-        buyerStarted = true
+        buyerPaymentPosts += 1
       }
       return json(200, {
-        order_id: buyerOrderId, amount: '58.40', currency: 'RUB',
-        payment_status: buyerPaid ? 'succeeded' : buyerStarted ? 'requires_action' : 'not_started',
+        order_id: buyerOrderId, amount: '1000.00', currency: 'RUB',
+        payment_status: buyerPaid ? 'succeeded' : buyerPaymentPosts ? 'requires_action' : 'not_started',
         reservation_state: buyerPaid ? 'consumed' : 'held',
-        next_action: buyerStarted && !buyerPaid ? { type: 'redirect', redirect_url: buyerProviderUrl } : null,
+        next_action: buyerPaymentPosts && !buyerPaid ? { type: 'redirect', redirect_url: buyerProviderUrl } : null,
+        refund_summary: buyerPaid ? partialRefund : null,
       })
     }
 
@@ -62,21 +91,23 @@ test.beforeAll(async () => {
       }
       if (id !== saved.id || key !== saved.key || session !== saved.session) return json(409, {})
       res.setHeader('X-Guest-Order-Session', session)
-      return json(201, { id, status: 'new', total: 25.75 })
+      return json(201, { id, status: 'new', total: 1000 })
     }
 
     if (saved && req.url === `/api/v1/orders/${saved.id}/checkout/payment`) {
       if (session !== saved.session || req.headers.authorization) return json(401, {})
       if (req.method === 'POST') {
         for await (const chunk of req) if (chunk.length) return json(400, {})
-        started = true
+        guestPaymentPosts += 1
       }
       return json(200, {
-        order_id: saved.id, payment_id: started ? 'test-payment' : null,
-        amount: '25.75', currency: 'RUB',
-        payment_status: paid ? 'succeeded' : started ? 'requires_action' : 'not_started',
+        order_id: saved.id, payment_id: guestPaymentPosts ? 'test-payment' : null,
+        amount: '1000.00', currency: 'RUB',
+        payment_status: paid ? (guestRefund === fullRefund ? 'refunded' : 'succeeded') :
+          guestPaymentPosts ? 'requires_action' : 'not_started',
         reservation_state: paid ? 'consumed' : 'held',
-        next_action: started && !paid ? { type: 'redirect', redirect_url: providerUrl } : null,
+        next_action: guestPaymentPosts && !paid ? { type: 'redirect', redirect_url: providerUrl } : null,
+        refund_summary: guestRefund,
       })
     }
     return json(404, {})
@@ -91,12 +122,19 @@ test.afterAll(async () => {
   await new Promise<void>(resolve => core.close(() => resolve()))
 })
 
+test.beforeEach(async ({ context, baseURL }) => {
+  await context.route('**/*', route =>
+    new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort(),
+  )
+})
+
 test('guest retries order creation and reconciles payment after returning from the provider', async ({ page }) => {
   await page.context().route(providerUrl, route => {
     paid = true
+    guestRefund = partialRefund
     return route.fulfill({
       status: 303,
-      headers: { location: `http://127.0.0.1:3101/checkout/return?src=checkout&order_id=${saved!.id}` },
+      headers: { location: `http://127.0.0.1:3101/checkout/return?src=checkout&order_id=${saved!.id}&refunded_amount=999.99` },
     })
   })
 
@@ -118,7 +156,7 @@ test('guest retries order creation and reconciles payment after returning from t
     httpOnly: true, secure: true, sameSite: 'Lax', path: '/api/orders',
   })
   await create.click()
-  await expect(page.getByText('К оплате 25.75 RUB')).toBeVisible()
+  await expect(page.getByText('К оплате 1000.00 RUB')).toBeVisible()
   expect(creationRequests).toBe(2)
   expect(page.url()).not.toContain(saved!.session)
   const foreign = await page.request.get('/api/orders/another-order/checkout/payment', {
@@ -129,7 +167,28 @@ test('guest retries order creation and reconciles payment after returning from t
   await page.getByRole('button', { name: 'Перейти к оплате' }).click()
   await expect(page).toHaveURL(/\/checkout\/return\?src=checkout&order_id=web-/)
   await expect(page.getByText('Оплата подтверждена')).toBeVisible()
+  await expect(page.getByText('Возвращено: 250.25 RUB')).toBeVisible()
+  await expect(page.getByText('Возврат в обработке: 100.10 RUB')).toBeVisible()
+  await expect(page.getByText('999.99')).toHaveCount(0)
+  await expect(page.getByText('К оплате')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Перейти к оплате' })).toHaveCount(0)
+
+  const refresh = page.getByRole('button', { name: 'Обновить статус оплаты' })
+  guestRefund = confirmedRefund
+  await refresh.click()
+  await expect(page.getByText('Возвращено: 350.35 RUB')).toBeVisible()
+  await expect(page.getByText('Возврат в обработке')).toHaveCount(0)
+  guestRefund = fullRefund
+  await refresh.click()
+  await expect(page.getByText('Платёж возвращён')).toBeVisible()
+  await expect(page.getByText('Возвращено: 1000.00 RUB')).toBeVisible()
+  await expect(page.getByText('К оплате')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Перейти к оплате' })).toHaveCount(0)
+  expect(guestPaymentPosts).toBe(1)
+
+  await page.goto('/checkout/return?order_id=another-order&refunded_amount=1000.00')
+  await expect(page.getByText('Не удалось проверить оплату заказа')).toBeVisible()
+  await expect(page.getByText('Возвращено')).toHaveCount(0)
 })
 
 test('buyer resumes payment from the order details page', async ({ page }) => {
@@ -146,8 +205,34 @@ test('buyer resumes payment from the order details page', async ({ page }) => {
 
   await page.goto(`/orders/${buyerOrderId}`)
   await expect(page.getByRole('heading', { name: `Заказ #${buyerOrderId}` })).toBeVisible()
-  await expect(page.getByText('К оплате 58.40 RUB')).toBeVisible()
+  await expect(page.getByText('К оплате 1000.00 RUB')).toBeVisible()
   await page.getByRole('button', { name: 'Перейти к оплате' }).click()
   await expect(page).toHaveURL(`/checkout/return?order_id=${buyerOrderId}`)
   await expect(page.getByText('Оплата подтверждена')).toBeVisible()
+  await expect(page.getByText('Возвращено: 250.25 RUB')).toBeVisible()
+
+  await page.goto(`/orders/${buyerOrderId}`)
+  await expect(page.getByText('Возвращено: 250.25 RUB')).toHaveCount(1)
+  await expect(page.getByText('Возврат в обработке: 100.10 RUB')).toHaveCount(1)
+  await expect(page.getByText('К оплате')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Перейти к оплате' })).toHaveCount(0)
+  expect(buyerPaymentPosts).toBe(1)
+})
+
+test('agent purchase and its order card show the Core refund when storefront payment returns 404', async ({ page }) => {
+  await page.addInitScript(token => {
+    localStorage.setItem('sf_session_v1', JSON.stringify({ email: 'buyer@example.test', token }))
+  }, buyerToken)
+
+  await page.goto(`/agent-checkout/quotes/${agentQuoteId}?refunded_amount=999.99`)
+  await expect(page.getByText('Возвращено: 250.25 RUB')).toBeVisible()
+  await expect(page.getByText('Возврат в обработке: 100.10 RUB')).toBeVisible()
+  const paymentCheck = page.waitForResponse(response =>
+    response.url().endsWith(`/api/orders/${agentOrderId}/checkout/payment`) && response.status() === 404,
+  )
+  await page.getByRole('link', { name: 'Открыть заказ' }).click()
+  await paymentCheck
+  await expect(page.getByText('Возвращено: 250.25 RUB')).toHaveCount(1)
+  await expect(page.getByText('Возврат в обработке: 100.10 RUB')).toHaveCount(1)
+  await expect(page.getByText('Перейти к оплате')).toHaveCount(0)
 })

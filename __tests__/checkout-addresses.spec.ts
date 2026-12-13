@@ -7,6 +7,7 @@ import CheckoutPage from '../pages/checkout'
 import { setSession } from '../lib/session'
 
 const mockPush = jest.fn()
+const mockClear = jest.fn()
 jest.mock('cross-fetch', () => ({
   ...jest.requireActual('cross-fetch'),
   __esModule: true,
@@ -15,7 +16,7 @@ jest.mock('cross-fetch', () => ({
 jest.mock('next/router', () => ({ useRouter: () => ({ push: mockPush }) }))
 jest.mock('../components/Header', () => () => null)
 jest.mock('../lib/cart_context', () => ({
-  useCart: () => ({ cart: { items: [{ productId: 'offer-1', qty: 1, price: 100 }] }, clear: jest.fn() }),
+  useCart: () => ({ cart: { items: [{ productId: 'offer-1', qty: 1, price: 100 }] }, clear: mockClear }),
 }))
 
 function fill(input: HTMLInputElement, value: string) {
@@ -32,6 +33,8 @@ test.each([
   ['429', 'new'],
   ['suggestion', 'new'],
 ] as const)('чекаут с режимом %s и адресом %s', async (mode, choice) => {
+  mockPush.mockClear()
+  mockClear.mockReset()
   jest.useFakeTimers()
   const original = { fetch: globalThis.fetch, Headers: globalThis.Headers }
   const reactEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -81,6 +84,13 @@ test.each([
     await act(async () => fill(input('#checkout-name'), 'Тестовый покупатель'))
 
     if (choice === 'guest') {
+      const clearButton = button('Очистить корзину')
+      expect(clearButton.type).toBe('button')
+      await act(async () => clearButton.click())
+      expect(mockClear).toHaveBeenLastCalledWith()
+      expect(orders).toHaveLength(0)
+      expect(mockPush).not.toHaveBeenCalled()
+      mockClear.mockClear()
       await act(async () => {
         fill(input('#checkout-email'), 'guest@example.test')
         fill(input('[placeholder="Строка адреса"]'), 'Тестовый, Садовая, 1')
@@ -89,6 +99,7 @@ test.each([
         fill(input('[placeholder="Страна"]'), 'RU')
       })
       await act(async () => button('Создать заказ').click())
+      expect(mockClear).toHaveBeenCalledWith([{ offer_id: 'offer-1', qty: 1, price: 100 }])
       expect(orders[0]).toMatchObject({
         shipping: {
           address: { display: 'Тестовый, Садовая, 1' },
@@ -142,7 +153,19 @@ test.each([
       }
     }
 
-    await act(async () => button('Создать заказ').click())
+    if (mode === 'disabled' && choice === 'existing') {
+      let finishClear!: () => void
+      mockClear.mockReturnValueOnce(new Promise<void>(resolve => { finishClear = resolve }))
+      const submit = button('Создать заказ')
+      await act(async () => submit.click())
+      expect(mockClear).toHaveBeenCalledWith([{ offer_id: 'offer-1', qty: 1, price: 100 }])
+      expect(mockPush).not.toHaveBeenCalled()
+      await act(async () => submit.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+      expect(orders).toHaveLength(1)
+      await act(async () => finishClear())
+    } else {
+      await act(async () => button('Создать заказ').click())
+    }
     expect(orders).toHaveLength(1)
     expect(orders[0].shipping_address_id).toBe(choice === 'existing' ? 21 : 22)
     expect(orders[0]).not.toHaveProperty('shipping')

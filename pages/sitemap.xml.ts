@@ -1,14 +1,14 @@
 import type { GetServerSideProps } from "next";
 import { listCatalogProducts, productSchema, type Product } from "../lib/api";
 import { createStoreApi } from "../lib/server/store-api";
-import { resolveStore } from "../lib/server/store-domain";
+import { resolveStoreWithCore } from "../lib/server/store-domain";
 
 export default function SitemapXml() {
   return null;
 }
 
 export const getServerSideProps: GetServerSideProps = async ({ req, res }) => {
-  const store = resolveStore(req.headersDistinct?.host ?? req.headers.host);
+  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host);
   if (!store) return { notFound: true };
   const api = createStoreApi(store);
   if (!api) {

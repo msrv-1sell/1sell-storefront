@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { resolveStore } from './lib/server/store-domain'
+import { resolveStoreWithCore } from './lib/server/store-domain'
 import { SESSION_COOKIE_NAME, validateSessionToken } from './lib/server/session-token'
 
 function buildLoginUrl(request: NextRequest, pathname: string) {
@@ -12,7 +12,7 @@ function buildLoginUrl(request: NextRequest, pathname: string) {
  * Proxy для обработки аутентификации и авторизации
  */
 export async function proxy(request: NextRequest) {
-  if (!resolveStore(request.headers?.get('host'))) {
+  if (!await resolveStoreWithCore(request.headers?.get('host'))) {
     return new NextResponse('Unknown storefront', {
       status: 404,
       headers: { 'Cache-Control': 'private, no-store' },

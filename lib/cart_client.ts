@@ -12,6 +12,7 @@ import fetch from 'cross-fetch';
 export type CartClientResponse<T> = {
   data?: T;
   error?: string;
+  etag?: string;
   status: number;
 };
 
@@ -19,7 +20,8 @@ export type ServerCartItem = {
   offer_id: string;
   qty: number;
   price?: number;
-  title?: string;
+  title?: string | null;
+  variant_label?: string | null;
 };
 
 export type ServerCart = {
@@ -29,6 +31,8 @@ export type ServerCart = {
   discount?: number;
   applied_coupon?: string;
 };
+
+export type CartItemQuantity = Pick<ServerCartItem, 'offer_id' | 'qty'>;
 
 export class CartClient {
   private baseUrl: string;
@@ -77,6 +81,7 @@ export class CartClient {
       const response = await fetch(url, {
         method: 'GET',
         credentials: 'include', // Важно для отправки cookies
+        cache: 'no-store',
         headers: {
           'Accept': 'application/json',
         },
@@ -86,6 +91,7 @@ export class CartClient {
       
       return {
         data,
+        etag: response.headers?.get('etag') ?? undefined,
         status: response.status,
         error: response.ok ? undefined : `HTTP ${response.status}`
       };
@@ -239,16 +245,15 @@ export class CartClient {
    * Очистить корзину
    * Использует cookie-first подход
    */
-  async clearCart(cartId?: string): Promise<CartClientResponse<void>> {
+  async clearCart(etag: string): Promise<CartClientResponse<void>> {
     try {
-      const effectiveCartId = cartId || this.fallbackCartId;
-      const url = effectiveCartId ? `${this.baseUrl}/cart?cart_id=${encodeURIComponent(effectiveCartId)}` : `${this.baseUrl}/cart`;
-      
-      const response = await fetch(url, {
+      const response = await fetch(`${this.baseUrl}/cart`, {
         method: 'DELETE',
         credentials: 'include', // Важно для отправки cookies
         headers: {
           'Accept': 'application/json',
+          'If-Match': etag,
+          'X-Requested-With': 'storefront',
         },
       });
 

@@ -23,10 +23,6 @@ export default function Document() {
         
         {/* PWA manifest */}
         <link rel="manifest" href="/manifest.json" />
-        
-        {/* Fonts optimization */}
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
       </Head>
       <body>
         <Main />

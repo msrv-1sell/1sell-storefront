@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { getSession } from '../lib/session'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useBuyerToken } from '../lib/buyer-session'
+import RefundSummary, { type RefundAmounts } from './RefundSummary'
 
 type Payment = {
   order_id: string
@@ -8,6 +9,7 @@ type Payment = {
   payment_status: string
   reservation_state: string
   next_action: { type: 'redirect'; redirect_url: string } | null
+  refund_summary?: RefundAmounts | null
 }
 
 const statusLabels: Record<string, string> = {
@@ -33,47 +35,75 @@ function redirectUrl(action: Payment['next_action']) {
   }
 }
 
-export default function OrderPayment({ orderId, notFoundFallback, disabled }: {
+type Props = {
   orderId: string
   notFoundFallback?: ReactNode
   disabled?: boolean
-}) {
+}
+
+export default function OrderPayment(props: Props) {
+  const token = useBuyerToken()
+  if (token === undefined) return null
+  return <PaymentStatus key={JSON.stringify([props.orderId, token])} {...props} token={token} />
+}
+
+function PaymentStatus({ orderId, notFoundFallback, disabled, token }: Props & { token: string | null }) {
   const [payment, setPayment] = useState<Payment>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [notFound, setNotFound] = useState(false)
+  const activeRequest = useRef<AbortController | null>(null)
   const hasNotFoundFallback = notFoundFallback !== undefined
 
-  const request = useCallback(async (method: 'GET' | 'POST') => {
+  const request = useCallback(async (method: 'GET' | 'POST', allowNotFoundFallback = false) => {
+    if (activeRequest.current) return
+    const controller = new AbortController()
+    activeRequest.current = controller
+    const { signal } = controller
     setBusy(true)
     setError('')
+    setPayment(undefined)
+    setNotFound(false)
     try {
-      const token = getSession()?.token
       const headers = new Headers({ 'x-requested-with': 'storefront' })
       if (token) headers.set('authorization', `Bearer ${token}`)
       const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/checkout/payment`, {
-        method, headers, cache: 'no-store',
+        method, headers, cache: 'no-store', signal,
       })
-      if (response.status === 404 && hasNotFoundFallback) {
+      if (signal.aborted) return
+      if (response.status === 404 && allowNotFoundFallback) {
         setNotFound(true)
         return
       }
       if (!response.ok) throw new Error()
       const current: Payment = await response.json()
+      if (signal.aborted) return
       if (current.order_id !== orderId) throw new Error()
       setPayment(current)
-      const url = redirectUrl(current.next_action)
-      if (method === 'POST' && url) window.location.assign(url)
+      if (method === 'POST' && !isPaidOrRefunded(current.payment_status)) {
+        const url = redirectUrl(current.next_action)
+        if (url) window.location.assign(url)
+      }
     } catch {
-      setError(method === 'POST' ? 'Не удалось запустить оплату' : 'Не удалось проверить оплату заказа')
+      if (!signal.aborted) {
+        setError(method === 'POST' ? 'Не удалось запустить оплату' : 'Не удалось проверить оплату заказа')
+      }
     } finally {
-      setBusy(false)
+      if (!signal.aborted) {
+        activeRequest.current = null
+        setBusy(false)
+      }
     }
-  }, [orderId, hasNotFoundFallback])
+  }, [orderId, token])
 
   useEffect(() => {
-    void request('GET')
-  }, [request])
+    // The card's fallback comes from the order read that preceded this first check.
+    void request('GET', hasNotFoundFallback)
+    return () => {
+      activeRequest.current?.abort()
+      activeRequest.current = null
+    }
+  }, [request, hasNotFoundFallback])
 
   const canPay = payment?.reservation_state === 'held' &&
     ['not_started', 'unavailable', 'created', 'pending', 'requires_action'].includes(payment.payment_status)
@@ -84,12 +114,17 @@ export default function OrderPayment({ orderId, notFoundFallback, disabled }: {
     <section>
       <h2>Оплата заказа №{orderId}</h2>
       {payment && <>
-        <p>К оплате {payment.amount} {payment.currency}</p>
+        {!isPaidOrRefunded(payment.payment_status) && <p>К оплате {payment.amount} {payment.currency}</p>}
         <p role="status">{statusLabels[payment.payment_status] || payment.payment_status}</p>
+        <RefundSummary summary={payment.refund_summary} />
       </>}
       {error && <p role="alert">{error}</p>}
       {canPay && <button disabled={busy || disabled} onClick={() => void request('POST')}>Перейти к оплате</button>}
       <button disabled={busy || disabled} onClick={() => void request('GET')}>Обновить статус оплаты</button>
     </section>
   )
+}
+
+export function isPaidOrRefunded(status?: string | null) {
+  return status === 'succeeded' || status === 'refunded'
 }

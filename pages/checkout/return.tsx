@@ -1,5 +1,5 @@
 import type { GetServerSideProps } from 'next'
-import { resolveStore } from '../../lib/server/store-domain'
+import { resolveStoreWithCore } from '../../lib/server/store-domain'
 import OrderPayment from '../../components/OrderPayment'
 import { useEffect, useState } from 'react'
 import Header from '../../components/Header'
@@ -8,7 +8,7 @@ import { validOrderId } from '../../lib/server/guest-order-session'
 type Props = { orderId: string | null }
 
 export const getServerSideProps: GetServerSideProps<Props> = async ({ req, res, query }) => {
-  const store = resolveStore(req.headersDistinct?.host ?? req.headers.host)
+  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host)
   if (!store?.hostname) return { notFound: true }
   res.setHeader('Cache-Control', 'private, no-store')
   return { props: { orderId: validOrderId(query.order_id) ? query.order_id : null } }

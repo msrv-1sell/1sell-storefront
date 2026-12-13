@@ -45,7 +45,7 @@ const SpecsTable: React.FC<SpecsTableProps> = ({
   }
 
   return (
-    <div className={className} style={style}>
+    <div className={className} style={style} role="region" aria-label={title}>
       <h3 style={{ 
         fontSize: 18, 
         fontWeight: 600, 

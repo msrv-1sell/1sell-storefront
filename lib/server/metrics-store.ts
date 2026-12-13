@@ -1,11 +1,12 @@
 import type { WebVital } from "../monitoring";
 
-// Глобальное хранилище в памяти, чтобы избежать подключения реальной БД в примере
+// Буфер последних измерений, общий для модулей в одном процессе.
 type StoredMetricsState = {
   items: Array<WebVital & { ts: number }>;
 };
 
 const GLOBAL_KEY = "__1SELL_WEB_VITALS__";
+export const WEB_VITALS_CAPACITY = 128;
 
 function getState(): StoredMetricsState {
   const globalScope = globalThis as typeof globalThis & {
@@ -18,7 +19,11 @@ function getState(): StoredMetricsState {
 }
 
 export function persistWebVital(metric: WebVital & { ts: number }) {
-  getState().items.push(metric);
+  const { items } = getState();
+  if (items.length >= WEB_VITALS_CAPACITY) {
+    items.splice(0, items.length - WEB_VITALS_CAPACITY + 1);
+  }
+  items.push(metric);
 }
 
 export function listPersistedWebVitals() {

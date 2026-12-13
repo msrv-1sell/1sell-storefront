@@ -26,15 +26,15 @@ const OfferSelector: React.FC<OfferSelectorProps> = ({
   }
 
   // Группируем оферы по атрибутам для отображения вариантов
-  const groupedOffers = offers.reduce((acc, offer) => {
-    const key = Object.entries(offer.attributes || {})
+  const groupedOffers = offers.reduce((acc, offer, index) => {
+    const attributes = Object.entries(offer.attributes || {})
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([k, v]) => {
         // Извлекаем value_slug из объекта атрибута
         const value = typeof v === 'object' && v?.value_slug ? v.value_slug : String(v);
-        return `${k}:${value}`;
-      })
-      .join('|');
+        return [k, value];
+      });
+    const key = JSON.stringify(attributes.length ? attributes : offer.id ?? offer.sku ?? index);
     
     if (!acc[key]) {
       acc[key] = [];
@@ -65,12 +65,12 @@ const OfferSelector: React.FC<OfferSelectorProps> = ({
           
           // Группируем атрибуты для лучшего отображения
           const attributes = Object.entries(offer.attributes || {});
-          const sizeAttr = attributes.find(([key]) => key.toLowerCase().includes('size'));
-          const colorAttr = attributes.find(([key]) => key.toLowerCase().includes('color') || key.toLowerCase().includes('цвет'));
+          const sizeAttr = attributes.find(([key]) => key === 'size')
+            ?? attributes.find(([key]) => /size|размер/i.test(key));
+          const colorAttr = attributes.find(([key]) => key === 'color')
+            ?? attributes.find(([key]) => /color|цвет/i.test(key));
           const otherAttrs = attributes.filter(([key]) => 
-            !key.toLowerCase().includes('size') && 
-            !key.toLowerCase().includes('color') && 
-            !key.toLowerCase().includes('цвет')
+            !/size|размер|color|цвет/i.test(key)
           );
           
           return (
@@ -129,6 +129,7 @@ const OfferSelector: React.FC<OfferSelectorProps> = ({
               
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginRight: isSelected ? 28 : 0 }}>
                 <div style={{ flex: 1 }}>
+                  {attributes.length === 0 && <span>SKU {offer.sku ?? offer.id}</span>}
                   {/* Размер и цвет в одной строке */}
                   {(sizeAttr || colorAttr) && (
                     <div style={{ 

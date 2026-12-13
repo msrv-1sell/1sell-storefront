@@ -4,6 +4,11 @@
  */
 
 
+/** OneOf type helpers */
+type Without<T, U> = { [P in Exclude<keyof T, keyof U>]?: never };
+type XOR<T, U> = (T | U) extends object ? (Without<T, U> & U) | (Without<U, T> & T) : T | U;
+type OneOf<T extends any[]> = T extends [infer Only] ? Only : T extends [infer A, infer B, ...infer Rest] ? OneOf<[XOR<A, B>, ...Rest]> : never;
+
 export interface paths {
   "/products:batch": {
     /** Batch upsert of products */
@@ -24,22 +29,433 @@ export interface paths {
   "/orders": {
     /** List orders delta */
     get: operations["listOrders"];
+    /**
+     * Создать заказ
+     * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ.
+     */
+    post: operations["createOrder"];
   };
   "/products": {
     /** List products delta */
     get: operations["listProducts"];
   };
+  "/meta/sale-terms": {
+    /** Получить действующую оферту и способы получения заказа */
+    get: operations["getSaleTermsConfig"];
+  };
+  "/meta/appearance": {
+    /** Read the requested storefront's published appearance */
+    get: operations["getStorefrontAppearance"];
+  };
+  "/meta/auth-config": {
+    /**
+     * Публичная конфигурация авторизации для headless витрины
+     * @description Возвращает режим авторизации по email (пароль или одноразовый код), список доступных OAuth-провайдеров и рекомендуемые TTL токенов для UI. Не требует аутентификации, может кэшироваться на 60 секунд на стороне клиента/прокси.
+     */
+    get: operations["getAuthConfig"];
+  };
+  "/meta/address-config": {
+    /**
+     * Публичная конфигурация автодополнения адреса
+     * @description Возвращает настройки автоподсказок адреса для витрины (включено/выключено, выбранный провайдер и страна по умолчанию). Реальный доступ к стороннему провайдеру (DaData) выполняется сервером платформы; секреты не выдаются на клиент.
+     */
+    get: operations["getAddressAutocompleteConfig"];
+  };
+  "/utils/address/suggest": {
+    /**
+     * Подсказки адресов (проксирование через платформу)
+     * @description Возвращает подсказки адресов для строки запроса. Реализация использует провайдер DaData на стороне серверного слоя (BFF/платформа). Ключи и секреты не доступны на клиенте. Эндпоинт может быть ограничен по rate limit.
+     */
+    get: operations["suggestAddress"];
+  };
+  "/account/addresses": {
+    /** Список адресов пользователя (адресная книга) */
+    get: operations["listUserAddresses"];
+    /** Добавить адрес в адресную книгу пользователя */
+    post: operations["createUserAddress"];
+  };
+  "/account/addresses/{id}": {
+    /** Удалить адрес пользователя */
+    delete: operations["deleteUserAddress"];
+    /** Обновить адрес пользователя */
+    patch: operations["updateUserAddress"];
+  };
   "/orders/statuses:batch": {
-    /** Batch update of order statuses and tracking */
-    post: operations["batchOrderStatuses"];
+    /**
+     * Обновить статусы заказов
+     * @description Для отсутствующих заказов Core возвращает ошибки по индексам позиций.
+     */
+    patch: operations["batchOrderStatuses"];
+  };
+  "/orders/marketplace-statuses:batch": {
+    /**
+     * Сверка статусов импортированных заказов
+     * @description Требует ключ интеграции с правом записи. Применяет изменения в указанном канале авторизованного магазина. Повторные и запоздалые статусы сохраняют текущий статус и время изменения заказа. Для найденных заказов сохраняются последний наблюдённый статус, время его обработки и результат сверки.
+     */
+    patch: operations["applyMarketplaceStatuses"];
   };
   "/catalog/products": {
-    /** Public read-only products for storefront */
+    /**
+     * Публичный поиск товаров
+     * @description Доступен без авторизации. Возвращает товары с минимальной обычной ценой по всем вариантам, если такая цена есть. Ценовые и атрибутные фильтры могут совпасть на разных вариантах одного товара. Сравните цены и атрибуты конкретных вариантов по ID товара. Цены каталога уточняются в чекауте.
+     */
     get: operations["listCatalogProducts"];
   };
   "/catalog/offers": {
-    /** Public read-only offers for storefront */
+    /**
+     * Публичный список вариантов товара
+     * @description Доступен без авторизации. Возвращает варианты с обычной ценой (regular). Используйте цену и атрибуты для сравнения вариантов одного товара. Цены каталога уточняются в чекауте.
+     */
     get: operations["listCatalogOffers"];
+  };
+  "/catalog/products/{id}": {
+    /**
+     * Публичная карточка товара
+     * @description Доступна без авторизации. Возвращает характеристики, описание, изображения и варианты товара. Цены каталога уточняются в чекауте.
+     */
+    get: operations["getCatalogProductById"];
+  };
+  "/catalog/products/{id}/reviews": {
+    /** Список отзывов по товару (страница/курсором) */
+    get: operations["listCatalogProductReviews"];
+  };
+  "/catalog/facets": {
+    /**
+     * Фасеты (бакеты значений) для текущей выборки каталога
+     * @description Доступны без авторизации. Возвращает значения и счётчики для уточнения поиска. Используйте value_slug из фасетов атрибутов в параметре filters. Цены каталога уточняются в чекауте.
+     */
+    get: operations["listFacets"];
+  };
+  "/admin/catalog/product-types": {
+    /** Список типов продуктов с определениями атрибутов */
+    get: operations["listProductTypes"];
+  };
+  "/catalog/categories": {
+    /** Список категорий (плоский) */
+    get: operations["listCategories"];
+  };
+  "/catalog/categories/tree": {
+    /** Дерево категорий для витрины */
+    get: operations["getCategoriesTree"];
+  };
+  "/admin/media/upload-url": {
+    /**
+     * Выдать временную ссылку (pre-signed) для загрузки медиа
+     * @description Возвращает URL и заголовки для прямой загрузки в S3/MinIO. TTL ограничен, в ответ также возвращается публичный URL для чтения.
+     */
+    post: operations["createMediaUploadUrl"];
+  };
+  "/admin/media/attach": {
+    /** Привязать медиа URL к сущности (product/offer) */
+    post: operations["attachMedia"];
+  };
+  "/admin/media/delete": {
+    /** Отвязать медиа URL (product/offer) и при необходимости удалить объект */
+    post: operations["deleteMedia"];
+  };
+  "/exports/orders": {
+    /** Export orders with cursor pagination */
+    get: operations["exportOrders"];
+  };
+  "/auth/me": {
+    /** Get current profile */
+    get: operations["me"];
+  };
+  "/auth/signup": {
+    /** Sign up by email */
+    post: operations["signup"];
+  };
+  "/auth/confirm": {
+    /** Confirm email by code */
+    post: operations["confirmEmail"];
+  };
+  "/auth/login": {
+    /** Login by email/password */
+    post: operations["login"];
+  };
+  "/auth/register": {
+    /**
+     * Register user (password flow)
+     * @description Регистрация пользователя паролем. Если AUTH_MODE=password — создаёт пользователя и возвращает пару токенов. Если AUTH_MODE=otp — работает как алиас к /auth/signup (код подтверждения отправлен на email).
+     */
+    post: operations["register"];
+  };
+  "/auth/refresh": {
+    /** Refresh tokens */
+    post: operations["refresh"];
+  };
+  "/auth/logout": {
+    /** Logout current session */
+    post: operations["logout"];
+  };
+  "/auth/reset/request": {
+    /** Request password reset */
+    post: operations["resetRequest"];
+  };
+  "/auth/reset/confirm": {
+    /** Confirm password reset */
+    post: operations["resetConfirm"];
+  };
+  "/auth/oauth/{provider}/start": {
+    /**
+     * Start demo OAuth flow
+     * @description Available only with ENV set explicitly to dev or test.
+     */
+    get: operations["oauthStart"];
+  };
+  "/auth/oauth/{provider}/callback": {
+    /**
+     * Demo OAuth callback
+     * @description Available only with ENV set explicitly to dev or test.
+     */
+    get: operations["oauthCallback"];
+  };
+  "/cart": {
+    /**
+     * Получить текущую корзину
+     * @description Для очистки корзины передайте полученный ETag без преобразований в If-Match.
+     */
+    get: operations["getCart"];
+    /** Replace entire cart (idempotent) */
+    post: operations["replaceCart"];
+    /**
+     * Clear the current session's cart
+     * @description An authenticated buyer or guest session can empty its existing cart in the current storefront.
+     */
+    delete: operations["clearCart"];
+  };
+  "/cart/items": {
+    /** Add or update item (idempotent per offer_id) */
+    post: operations["addOrUpdateCartItem"];
+  };
+  "/cart/items/{offer_id}": {
+    /** Remove item */
+    delete: operations["removeCartItem"];
+    /** Change quantity for item */
+    patch: operations["changeCartItemQty"];
+  };
+  "/cart/apply-coupon": {
+    /** Apply coupon code to cart */
+    post: operations["applyCoupon"];
+  };
+  "/payments/intents": {
+    /**
+     * Создать платёжный intent
+     * @description Создаёт платёжный intent для заказа через прокси‑шлюз. Возвращает текущий статус и возможное следующее действие (например, redirect_url для 3DS).
+     */
+    post: operations["createPaymentIntent"];
+  };
+  "/payments/intents/{id}": {
+    /** Получить платёжный intent */
+    get: operations["getPaymentIntent"];
+    /**
+     * Отменить платёжный intent
+     * @description Для тестовой ЮKassa нужен Bearer-ключ интеграции с правом write или readwrite своего магазина. Core использует сохранённый профиль обычного или агентского checkout и сверяет исходный платёж. Запрос отмены к ЮKassa отправляется только при waiting_for_capture. Оплаченный у провайдера платёж сохраняет статус succeeded. Повтор использует то же намерение и не создаёт новую отмену завершённого платежа.
+     */
+    post: operations["cancelPaymentIntent"];
+  };
+  "/payments/refunds": {
+    /**
+     * Создать возврат платежа
+     * @description В SaaS используется Bearer-ключ интеграции с правом write или readwrite своего магазина. Для тестовой ЮKassa также нужен Idempotency-Key. Core использует сохранённый профиль исходного обычного или агентского платежа. Повтор ключа с той же суммой возвращает тот же возврат. Для прежнего пути других провайдеров ключ остаётся необязательным.
+     */
+    post: operations["createPaymentRefund"];
+  };
+  "/payments/refunds/{id}": {
+    /**
+     * Получить статус возврата
+     * @description В SaaS используется Bearer-ключ интеграции с правом read или readwrite своего магазина. Для pending с известным внешним ID Core читает состояние возврата у провайдера с проверкой исходного платежа. Запрос не создаёт возврат и не требует Idempotency-Key.
+     */
+    get: operations["getPaymentRefund"];
+  };
+  "/payments/webhook/{provider}": {
+    /**
+     * Вебхук от платёжного провайдера
+     * @description Точка входа событий провайдеров. Подпись и источник проверяются на сервере. Тело запроса передаётся коннектору. В dev/test коннектор dev принимает событие без подписи провайдера. Если настроены API_KEYS, для запроса нужен ключ интеграции с правом записи. Успешная обработка возвращает HTTP 200.
+     */
+    post: operations["paymentsWebhook"];
+  };
+  "/dev/seed": {
+    /** Seed demo data (DEV ONLY) */
+    post: operations["devSeed"];
+  };
+  "/dev/reset": {
+    /**
+     * Reset demo data to initial state (DEV ONLY)
+     * @description Available only with ENV set explicitly to dev.
+     */
+    post: operations["devReset"];
+  };
+  "/agent-checkout/grants": {
+    /**
+     * Выдать токен агента
+     * @description Без тела выдаётся токен без лимита суммы. Токен привязан к покупателю и магазину, действует до 15 минут, максимум до истечения токена покупателя. Ответ с Cache-Control: no-store.
+     */
+    post: operations["createAgentGrant"];
+  };
+  "/agent-checkout/grants/{grant_id}/revoke": {
+    /**
+     * Отозвать поручение агента
+     * @description Отзыв запрещает новые расчёты и покупки. Покупатель сохраняет доступ к уже созданному заказу.
+     */
+    post: operations["revokeAgentGrant"];
+  };
+  "/agent-checkout/quotes": {
+    /**
+     * Рассчитать покупку
+     * @description Самовывоз по обычным ценам (regular) с проверкой остатка основного склада (main). Повторяющиеся позиции объединяются. Итоги строк округляются до двух знаков по правилу half-up. Скидка, доставка и сборы равны нулю. Расчёт действует до 5 минут, максимум до истечения токена агента.
+     */
+    post: operations["createAgentQuote"];
+  };
+  "/agent-checkout/quotes/{quote_id}": {
+    /**
+     * Прочитать расчёт
+     * @description Доступен покупателю, которому принадлежит расчёт, или по токену агента, создавшему расчёт.
+     */
+    get: operations["getAgentQuote"];
+  };
+  "/agent-checkout/quotes/{quote_id}/confirm": {
+    /**
+     * Подтвердить расчёт покупателем
+     * @description Подтверждает сохранённые позиции и сумму после повторной сверки условий. Если магазин настроил оферту, запрос должен содержать её принятую версию. Повторное успешное подтверждение сохраняет confirmed_at.
+     */
+    post: operations["confirmAgentQuote"];
+  };
+  "/agent-checkout/quotes/{quote_id}/purchase": {
+    /**
+     * Прочитать состояние покупки и платежа
+     * @description Доступен владельцу заказа или по токену агента, создавшему расчёт. Чтение возможно после истечения расчёта при действующем токене. Если заказ уже записан и платёж ещё создаётся, статус pending.
+     */
+    get: operations["getAgentPurchase"];
+    /**
+     * Оформить заказ и инициировать оплату
+     * @description Запрос без тела. Требуется токен, создавший расчёт. Для первой попытки нужен действующий подтверждённый расчёт. Ядро повторно сверяет условия, фиксирует заказ и идентификатор платежа до обращения к провайдеру. Сумма должна быть больше нуля и не превышать 9999999999.99. Повторы с любым ключом для того же расчёта используют те же идентификаторы, в том числе после истечения расчёта при действующем токене агента. Успешный ответ отражает текущий статус платежа.
+     */
+    post: operations["purchaseAgentQuote"];
+  };
+  "/account/orders": {
+    /**
+     * Список заказов покупателя
+     * @description Заказы текущего покупателя в выбранном магазине, от новых к старым.
+     */
+    get: operations["listBuyerOrders"];
+  };
+  "/orders/{order_id}": {
+    /** Прочитать свой заказ */
+    get: operations["getBuyerOrder"];
+  };
+  "/orders/{order_id}/cancel": {
+    /**
+     * Отменить свой неоплаченный заказ в SaaS
+     * @description Отменяет новый заказ без начатой оплаты и освобождает резерв. Повторный запрос возвращает тот же результат.
+     */
+    post: operations["cancelUnpaidStorefrontOrder"];
+  };
+  "/seller/shops/{tenant_id}/synchronizations/detail": {
+    /**
+     * Получить наблюдения маркетплейса по заказу или SKU
+     * @description Требуются integrations.manage, orders.read и catalog.read. Передайте ровно один точный фильтр order_id или sku.
+     */
+    get: operations["getSellerSynchronizationDetail"];
+  };
+  "/seller/shops/{tenant_id}/assistant": {
+    /** Получить настройки и доступные блоки помощника */
+    get: operations["getSellerAssistantSettings"];
+    /**
+     * Выбрать блоки помощника
+     * @description Блок sync_retry выключен по умолчанию и включается владельцем вместе с sync. Выключение любого из этих блоков завершает действие неподтверждённых предложений.
+     */
+    put: operations["setSellerAssistantSettings"];
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+  };
+  "/seller/shops/{tenant_id}/assistant/mcp-grants": {
+    /**
+     * Выдать токен MCP с выбранными блоками
+     * @description Для права preview_sync_retry в запросе должны быть указаны оба блока sync и sync_retry.
+     */
+    post: operations["issueSellerMcpGrant"];
+  };
+  "/seller/shops/{tenant_id}/assistant/sync-retries/preview": {
+    /**
+     * Подготовить повтор последней неуспешной сверки
+     * @description Требуются роль владельца, право integrations.manage и включённые блоки sync и sync_retry. Предложение действует 10 минут. Аналогичный вызов preview_sync_retry в MCP требует оба блока в токене.
+     */
+    post: operations["previewSellerSyncRetry"];
+  };
+  "/seller/shops/{tenant_id}/assistant/sync-retries": {
+    /** Показать последние предложения и постановки повтора в очередь */
+    get: operations["listSellerSyncRetries"];
+  };
+  "/seller/shops/{tenant_id}/assistant/sync-retries/{id}/confirm": {
+    /**
+     * Подтвердить постановку повтора в очередь
+     * @description Владелец подтверждает предложение в кабинете со своей сессией. Сверка может обновить статусы заказов магазина без отправки статусов наружу. Повтор подтверждения того же предложения не создаёт ещё одно задание.
+     */
+    post: operations["confirmSellerSyncRetry"];
+  };
+  "/seller/shops/{tenant_id}/assistant/report/sync": {
+    /**
+     * Получить сводку или детали синхронизаций
+     * @description Для сводки доступен блок sync. Запрос с order_id или sku и вызов get_sync_status через MCP с такими аргументами требуют блоки sync, orders и catalog.
+     */
+    post: operations["getSellerAssistantSyncReport"];
+  };
+  "/seller/shops/{tenant_id}/assistant/ask": {
+    /**
+     * Запросить отчёт у помощника продавца
+     * @description Явный точный фильтр order_id=… или sku=… запрашивает детали сверки без обращения к модели. Допускаются channel=… и limit=… . Значение фильтра с пробелами можно заключить в кавычки.
+     */
+    post: operations["askSellerAssistant"];
+  };
+  "/seller/shops/{tenant_id}/hosting": {
+    /** Получить тариф, квоты и расход помощника магазина */
+    get: operations["getSellerHostingSummary"];
+  };
+  "/internal/v1/billing/tenants/{tenant_id}/ai-usage": {
+    /** Получить учёт помощника за календарный месяц UTC */
+    get: operations["getOperatorAiUsage"];
+    /** Записать событие с явно заданной стоимостью */
+    post: operations["recordOperatorAiUsage"];
+    parameters: {
+      path: {
+        tenant_id: string;
+      };
+    };
+  };
+  "/seller/shops/{tenant_id}/payment-discrepancies": {
+    /**
+     * Расхождения при сверке тестовых платежей и возвратов
+     * @description Журнал чтения для владельца магазина с правом billing.manage. Записи сортируются от последнего обнаружения. has_more указывает наличие записей за пределами выбранного лимита.
+     */
+    get: operations["listSellerPaymentDiscrepancies"];
+  };
+  "/seller/shops/{tenant_id}/orders/detail": {
+    /**
+     * Получить сведения о заказе в кабинете продавца
+     * @description Требуется право orders.read для указанного магазина.
+     */
+    get: operations["getSellerOrderDetail"];
+  };
+  "/orders/{order_id}/checkout/payment": {
+    /**
+     * Сверить оплату заказа витрины SaaS
+     * @description После возврата с платёжной формы запрос получает подтверждённое состояние из Core.
+     */
+    get: operations["getStorefrontOrderPayment"];
+    /**
+     * Начать или восстановить оплату заказа витрины SaaS
+     * @description Core использует сохранённые сумму, валюту и профиль провайдера. Повтор использует тот же идентификатор платежа.
+     */
+    post: operations["startStorefrontOrderPayment"];
+    parameters: {
+      path: {
+        order_id: string;
+      };
+    };
   };
 }
 
@@ -47,90 +463,1045 @@ export type webhooks = Record<string, never>;
 
 export interface components {
   schemas: {
+    AiUsageTotals: {
+      /** @description Токены модели по завершённым событиям */
+      tokens: string;
+      /** @description Сумма известных значений в микрорублях */
+      cost_microrubles: string;
+      /** @description Сумма известных списаний кредитов GitSell */
+      gitsell_credits: string;
+      /** @description Число завершённых событий с неизвестной стоимостью */
+      unpriced_events: string;
+    };
+    SellerHostingSummary: {
+      /** @enum {string} */
+      plan: "free" | "pro" | "enterprise";
+      orders_count: number;
+      agent_orders_count: number;
+      orders_limit: number | null;
+      sku_count: number;
+      sku_limit: number | null;
+      /** Format: date-time */
+      period_end: string | null;
+      invoices: ({
+          external_number: string;
+          /** @enum {string} */
+          plan: "free" | "pro" | "enterprise";
+          amount_kopecks: string;
+          /** Format: date-time */
+          period_start: string;
+          /** Format: date-time */
+          period_end: string;
+          /** @enum {string} */
+          period_status: "unpaid" | "scheduled" | "active" | "expired";
+        })[];
+      pro_quote: {
+        amount_kopecks: string;
+        /** Format: date-time */
+        period_start: string;
+        /** Format: date-time */
+        period_end: string;
+      } | null;
+      ai_usage: components["schemas"]["AiUsageTotals"];
+      assistant_budget: {
+        limit: string;
+        used: string;
+        reserved: string;
+        remaining: string;
+      };
+    };
+    OrderStatusUpdate: {
+      id: string;
+      status: string;
+      /** @description Зарезервировано для совместимости */
+      tracking?: string | null;
+    };
+    /** @enum {string} */
+    MarketplaceChannel: "ozon" | "ozon-sandbox" | "wildberries" | "wildberries-sandbox" | "yandex-market" | "yandex-market-test";
+    /** @enum {string} */
+    SellerAssistantBlock: "catalog" | "orders" | "sync" | "appearance" | "appearance_draft" | "sync_retry";
+    SellerAssistantSettings: {
+      enabled: components["schemas"]["SellerAssistantBlock"][];
+      available: components["schemas"]["SellerAssistantBlock"][];
+      can_manage: boolean;
+      can_ask: boolean;
+      can_suggest_appearance: boolean;
+    };
+    SellerSyncRetry: {
+      /** Format: uuid */
+      id: string;
+      channel: components["schemas"]["MarketplaceChannel"];
+      /**
+       * Format: date-time
+       * @description Начало окна в UTC
+       */
+      since: string;
+      /**
+       * Format: date-time
+       * @description Конец окна в UTC
+       */
+      until: string;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: date-time */
+      expires_at: string;
+      /** @enum {string} */
+      source: "cabinet" | "mcp";
+      /** @enum {string} */
+      state: "pending" | "expired" | "stale" | "queued";
+      /** Format: date-time */
+      confirmed_at: string | null;
+    };
+    SellerSyncSummaryQuery: {
+      /** @enum {string|null} */
+      channel?: "1c" | "ozon" | "ozon-sandbox" | "wildberries" | "wildberries-sandbox" | "yandex-market" | "yandex-market-test" | null;
+      /** @description Зарезервировано для совместимости */
+      query?: string;
+      /**
+       * @description Зарезервировано для совместимости
+       * @default 10
+       */
+      limit?: number;
+    };
+    SellerSyncSummary: {
+      /** @enum {string} */
+      block: "sync";
+      records: Record<string, never>[];
+      one_c_configured: boolean | null;
+    };
+    /** @description Ровно один непустой точный фильтр order_id или sku. */
+    SellerSyncDetailQuery: ({
+      order_id?: string | null;
+      sku?: string | null;
+      /** @enum {string|null} */
+      channel?: "ozon" | "ozon-sandbox" | "wildberries" | "wildberries-sandbox" | "yandex-market" | "yandex-market-test" | null;
+      /** @default 10 */
+      limit?: number;
+    }) & (OneOf<[{
+      order_id: string;
+      /** @enum {string|null} */
+      sku?: null;
+    }, {
+      /** @enum {string|null} */
+      order_id?: null;
+      sku: string;
+    }]>);
+    SellerSyncDetail: {
+      /** @enum {string} */
+      block: "sync";
+      /** @enum {boolean} */
+      detail: true;
+      records: ({
+          order_id: string;
+          channel: components["schemas"]["MarketplaceChannel"];
+          sku: string | null;
+          /** @description Текущий статус заказа в Core */
+          status: string;
+          /** @description Последний статус от канала при сверке */
+          observed_status: string | null;
+          /**
+           * Format: date-time
+           * @description Время обработки наблюдения в Core
+           */
+          observed_at: string | null;
+          /** @enum {string|null} */
+          outcome: "updated" | "unchanged" | "stale" | null;
+        })[];
+      has_more: boolean;
+    };
+    /** @description Сводка по платежу, к которому относится payment_status. Равна null, если обе суммы нулевые или данных нет. */
+    RefundSummary: {
+      /** @example RUB */
+      currency: string;
+      /**
+       * @description Сумма возвратов в статусе succeeded с двумя десятичными знаками.
+       * @example 250.25
+       */
+      refunded_amount: string;
+      /**
+       * @description Сумма возвратов в статусах created и pending с двумя десятичными знаками.
+       * @example 100.10
+       */
+      pending_amount: string;
+    } | null;
+    StorefrontOrderPayment: {
+      order_id: string;
+      payment_id: string | null;
+      /** @enum {string} */
+      payment_status: "not_started" | "unavailable" | "reconciliation_required" | "created" | "pending" | "requires_action" | "succeeded" | "failed" | "cancelled" | "refunded";
+      /** @description Сумма в десятичной записи */
+      amount: string;
+      currency: string;
+      refund_summary?: components["schemas"]["RefundSummary"];
+      /** @enum {string} */
+      reservation_state: "held" | "expired" | "consumed" | "released";
+      next_action: {
+        /** @enum {string} */
+        type: "redirect";
+        /** Format: uri */
+        redirect_url: string;
+      } | null;
+    };
+    ShopSaleSettings: {
+      seller: {
+        name: string;
+        inn: string;
+        registrationNumber: string;
+        address: string;
+        /** Format: email */
+        email: string;
+      };
+      documents: {
+        /** Format: uri */
+        offer: string;
+        /** Format: uri */
+        payment: string;
+        /** Format: uri */
+        delivery: string;
+        /** Format: uri */
+        returns: string;
+      };
+      shipping: {
+        delivery: ({
+          /** @description Фиксированная стоимость в рублях */
+          fee: string;
+          description: string | null;
+        }) | null;
+        /** @description Адрес самовывоза */
+        pickup: string | null;
+      };
+    };
+    OrderCreateRequest: {
+      id?: string;
+      /**
+       * @description Для интеграции и on-prem
+       * @default new
+       */
+      status?: string;
+      /** @description Для интеграции и on-prem */
+      channel?: string;
+      /** @description Для интеграции и on-prem */
+      total?: number;
+      guest_email?: string;
+      guest_phone?: string;
+      /**
+       * @description Обязателен на SaaS-витрине с опубликованными способами получения.
+       * @enum {string}
+       */
+      fulfillment_method?: "delivery" | "pickup";
+      shipping_address_id?: number;
+      shipping?: {
+        address: {
+          display: string;
+        };
+        meta?: {
+          [key: string]: unknown;
+        };
+      };
+      sale_terms_acceptance?: components["schemas"]["SaleTermsAcceptance"];
+      items: {
+          offer_id: string;
+          qty: number;
+          /** @description Для интеграции и on-prem */
+          price?: number;
+        }[];
+    };
+    OrderCreated: {
+      id: string;
+      status: string;
+      channel: string | null;
+      total: number | null;
+      currency?: string | null;
+      user_id: string | null;
+      guest_email: string | null;
+      guest_phone: string | null;
+      shipping_address_id: number | null;
+      /** Format: date-time */
+      created_at: string;
+      items: {
+          [key: string]: unknown;
+        }[];
+    };
+    SaleTermsAcceptance: {
+      version: string;
+      tenantId?: string;
+    };
+    AgentCommerceError: {
+      error: {
+        code: string;
+        message: string;
+        trace_id?: string | null;
+        details?: {
+          [key: string]: unknown;
+        };
+      };
+      /** @description Ошибки валидации запроса при validation_error. */
+      detail?: {
+          [key: string]: unknown;
+        }[];
+    };
+    AgentGrant: {
+      id: string;
+      agent_token: string;
+      tenant_id: string;
+      /** Format: date-time */
+      expires_at: string;
+    };
+    /** @description Передайте сумму и валюту вместе. Лимит применяется к одному расчёту. */
+    AgentGrantRequest: {
+      max_amount?: string | number;
+      currency?: string;
+    };
+    AgentQuoteRequest: {
+      items: (({
+          offer_id?: string | null;
+          sku?: string | null;
+          /** @description Больше нуля, до 999999 включительно, не более трёх знаков после запятой. */
+          qty: number | string;
+        }) & ({
+          offer_id: string;
+        } | {
+          sku: string;
+        }))[];
+      /**
+       * @default pickup
+       * @enum {string}
+       */
+      fulfillment_method?: "pickup";
+    };
+    AgentQuote: {
+      id: string;
+      tenant_id: string;
+      buyer_id: number;
+      /** Format: date-time */
+      expires_at: string;
+      /** @enum {string} */
+      status: "pending" | "confirmed";
+      /** Format: date-time */
+      confirmed_at: string | null;
+      /** @enum {string} */
+      fulfillment_method: "pickup";
+      currency: string;
+      items: {
+          offer_id: string;
+          sku: string;
+          /** @example 2 */
+          qty: string;
+          /** @example 19.99 */
+          unit_price: string;
+          /** @example 39.98 */
+          total: string;
+        }[];
+      /** @example 39.98 */
+      subtotal: string;
+      /** @example 0.00 */
+      discount: string;
+      /** @example 0.00 */
+      delivery: string;
+      /** @example 0.00 */
+      fees: string;
+      /** @example 39.98 */
+      total: string;
+    };
+    AgentPurchase: {
+      order_id: string;
+      payment_id: string;
+      /** @enum {string} */
+      payment_status: "created" | "pending" | "requires_action" | "succeeded" | "failed" | "cancelled" | "refunded";
+      refund_summary?: components["schemas"]["RefundSummary"];
+      /** @description Действие провайдера при наличии. Для завершённого платежа возвращается null. */
+      next_action: ({
+        /** @enum {string} */
+        type: "redirect" | "client_secret";
+        redirect_url?: string | null;
+        client_secret?: string | null;
+      }) | null;
+    };
+    BuyerOrderSummary: {
+      id: string;
+      status: string;
+      total: number | null;
+      /** Format: date-time */
+      created_at: string | null;
+      /** Format: date-time */
+      updated_at: string | null;
+      payment_status: string | null;
+      currency: string | null;
+    };
+    BuyerOrderDetail: components["schemas"]["BuyerOrderSummary"] & ({
+      refund_summary?: components["schemas"]["RefundSummary"];
+      items: ({
+          offer_id: string;
+          qty: number;
+          price: number | null;
+        })[];
+    });
+    SellerPaymentDiscrepancies: {
+      has_more: boolean;
+      records: ({
+          order_id: string;
+          /** @enum {string} */
+          operation: "payment" | "refund";
+          /** @enum {string} */
+          reason: "invalid_response";
+          /**
+           * Format: date-time
+           * @description Время первого обнаружения в UTC
+           */
+          first_seen_at: string;
+          /**
+           * Format: date-time
+           * @description Время последнего обнаружения в UTC
+           */
+          last_seen_at: string;
+          /** Format: date-time */
+          resolved_at: string | null;
+        })[];
+    };
+    SellerOrderDetail: {
+      id: string;
+      status: string;
+      channel: string | null;
+      total: string | null;
+      currency: string | null;
+      /** Format: date-time */
+      created_at: string | null;
+      /** Format: date-time */
+      updated_at: string | null;
+      payment_status: string | null;
+      refund_summary?: components["schemas"]["RefundSummary"];
+      guest_email: string | null;
+      guest_phone: string | null;
+      shipping: ({
+        /** @enum {string|null} */
+        method: "delivery" | "pickup" | null;
+        address: string | null;
+        fee: string | null;
+      }) | null;
+      items: ({
+          offer_id: string;
+          title: string | null;
+          sku: string | null;
+          qty: string;
+          price: string | null;
+        })[];
+    };
+    CurrentCart: {
+      id: string;
+      items: components["schemas"]["CartItem"][];
+      /** Format: decimal */
+      total: number;
+      /** Format: decimal */
+      discount?: number | null;
+      applied_coupon?: string | null;
+    };
+    Cart: external["../schemas/dto/cart.yaml"];
+    CartItem: external["../schemas/dto/cart_item.yaml"];
     Product: external["../schemas/dto/product.yaml"];
+    ProductDetail: components["schemas"]["ProductPublic"] & ({
+      description_md?: string | null;
+      description_html?: string | null;
+      specifications?: external["../schemas/dto/specifications.yaml"];
+      images?: string[];
+      /** @description Фото и видео товара в порядке витрины */
+      gallery?: external["../schemas/dto/gallery_media.yaml"][];
+      offers?: components["schemas"]["OfferPublic"][];
+    });
     Offer: external["../schemas/dto/offer.yaml"];
+    ProductPublic: {
+      id: string;
+      external_id?: string | null;
+      title: string;
+      category?: string | null;
+      primary_category_path?: string | null;
+      /** Format: date-time */
+      updated_at?: string | null;
+      min_price?: {
+        amount: number;
+        currency: string;
+      } | null;
+      primary_image_url?: string | null;
+      attributes?: {
+        [key: string]: unknown;
+      } | null;
+    };
+    OfferPublic: external["../schemas/dto/offer_public.yaml"];
+    Review: external["../schemas/dto/review.yaml"];
+    ReviewsSummary: external["../schemas/dto/reviews_summary.yaml"];
+    Money: external["../schemas/dto/money.yaml"];
+    AttributeDefinition: external["../schemas/dto/attribute_definition.yaml"];
+    ProductType: external["../schemas/dto/product_type.yaml"];
+    FacetBucket: external["../schemas/dto/facet_bucket.yaml"];
+    FacetsResponse: {
+      /** @description Словарь бакетов по коду фасета */
+      facets: {
+        [key: string]: components["schemas"]["FacetBucket"][];
+      };
+      /** @description Число вариантов в выборке */
+      total_offers: number;
+    };
+    Category: external["../schemas/dto/category.yaml"];
+    /** @description Рекурсивный узел дерева категорий */
+    CategoryTreeNode: {
+      category?: components["schemas"]["Category"];
+      children?: components["schemas"]["CategoryTreeNode"][];
+    };
+    MediaUploadRequest: {
+      filename: string;
+      content_type: string;
+    };
+    MediaUploadResponse: {
+      /** Format: uri */
+      upload_url: string;
+      headers?: {
+        [key: string]: string;
+      };
+      /** @description seconds until expiration */
+      expires_in: number;
+      /** Format: uri */
+      public_url: string;
+    };
     Price: external["../schemas/dto/price.yaml"];
     Stock: external["../schemas/dto/stock.yaml"];
     OrderItem: external["../schemas/dto/order_item.yaml"];
     Order: external["../schemas/dto/order.yaml"];
     Channel: external["../schemas/dto/channel.yaml"];
     BatchResult: external["../schemas/dto/batch_result.yaml"];
+    ErrorResponse: {
+      error?: {
+        code?: string;
+        message?: string;
+        details?: {
+          [key: string]: unknown;
+        };
+        trace_id?: string;
+      };
+    };
+    Profile: {
+      /** Format: email */
+      email?: string;
+      roles?: string[];
+    };
+    SignupRequest: {
+      /** Format: email */
+      email: string;
+      /** @description Опционально при OTP */
+      password?: string;
+    };
+    ConfirmRequest: {
+      /** Format: email */
+      email: string;
+      code: string;
+    };
+    LoginRequest: {
+      /** Format: email */
+      email: string;
+      /** @description Опционально при OTP */
+      password?: string;
+    };
+    RegisterRequest: {
+      /** Format: email */
+      email: string;
+      password: string;
+    };
+    RefreshRequest: {
+      refresh_token: string;
+    };
+    ResetRequest: {
+      /** Format: email */
+      email: string;
+    };
+    ResetConfirm: {
+      /** Format: email */
+      email: string;
+      code: string;
+      new_password: string;
+    };
+    TokenResponse: {
+      access_token?: string;
+      refresh_token?: string;
+      /** @description TTL access токена в секундах (по умолчанию 1800) */
+      expires_in?: number;
+      /** @example Bearer */
+      token_type?: string;
+    };
+    AuthConfig: {
+      /**
+       * @description Режим входа по email (OTP-first или пароль)
+       * @enum {string}
+       */
+      auth_mode?: "otp" | "password";
+      /** @description Доступные OAuth-провайдеры */
+      oauth_providers?: ("google" | "vk")[];
+      /**
+       * @description Рекомендованный TTL access токена для UI
+       * @example 1800
+       */
+      access_ttl_seconds?: number;
+      /**
+       * @description TTL refresh токена
+       * @example 2592000
+       */
+      refresh_ttl_seconds?: number;
+      /**
+       * @description Длина одноразового кода подтверждения (OTP)
+       * @example 4
+       */
+      otp_length?: number;
+    };
+    PaymentIntent: {
+      id: string;
+      order_id: string;
+      /** Format: decimal */
+      amount: number;
+      /** @example RUB */
+      currency: string;
+      /** @example dev */
+      provider?: string;
+      provider_intent_id?: string | null;
+      /** @enum {string} */
+      status: "created" | "pending" | "requires_action" | "succeeded" | "failed" | "cancelled" | "refunded";
+      next_action?: components["schemas"]["NextAction"];
+      metadata?: {
+        [key: string]: unknown;
+      };
+      /** Format: date-time */
+      created_at: string;
+      /** Format: date-time */
+      updated_at: string;
+    };
+    PaymentIntentCreate: {
+      order_id: string;
+      /** Format: decimal */
+      amount: number;
+      /** @example RUB */
+      currency: string;
+      /**
+       * @description Опционально: выбрать провайдера
+       * @example dev
+       */
+      provider?: string;
+      metadata?: {
+        [key: string]: unknown;
+      };
+    };
+    NextAction: ({
+      /** @enum {string} */
+      type?: "redirect" | "client_secret";
+      /** Format: uri */
+      redirect_url?: string | null;
+      client_secret?: string | null;
+    }) | null;
+    PaymentRefund: {
+      id: string;
+      payment_id: string;
+      /** Format: decimal */
+      amount: number;
+      /** @example RUB */
+      currency?: string;
+      /** @enum {string} */
+      status: "created" | "pending" | "succeeded" | "failed";
+      provider_refund_id?: string | null;
+      payload?: {
+        [key: string]: unknown;
+      };
+      /** Format: date-time */
+      created_at: string;
+      /** Format: date-time */
+      updated_at: string;
+    };
+    PaymentRefundCreate: {
+      payment_id: string;
+      /** Format: decimal */
+      amount: number;
+    };
+    Address: {
+      /** @description Полная строка адреса для отображения */
+      display: string;
+      /**
+       * @description ISO‑код страны
+       * @example RU
+       */
+      country?: string;
+      postal_code?: string | null;
+      region?: string | null;
+      city?: string | null;
+      street?: string | null;
+      house?: string | null;
+      /** @description Корпус/строение */
+      block?: string | null;
+      apartment?: string | null;
+      /** @description Произвольные тех. поля (например: fias_id, kladr_id, geo_lat, geo_lon) */
+      meta?: {
+        [key: string]: unknown;
+      };
+    };
+    UserAddress: components["schemas"]["Address"] & ({
+      id?: string;
+      /** @default false */
+      is_default?: boolean;
+      /** Format: date-time */
+      last_used_at?: string | null;
+      /** Format: date-time */
+      created_at?: string;
+      /** Format: date-time */
+      updated_at?: string;
+    });
+    UserAddressCreate: components["schemas"]["Address"] & {
+      /** @default false */
+      is_default?: boolean;
+    };
+    UserAddressUpdate: {
+      display?: string;
+      country?: string;
+      postal_code?: string | null;
+      region?: string | null;
+      city?: string | null;
+      street?: string | null;
+      house?: string | null;
+      block?: string | null;
+      apartment?: string | null;
+      meta?: {
+        [key: string]: unknown;
+      };
+      is_default?: boolean;
+    };
+    AddressAutocompleteConfig: {
+      /**
+       * @description Включены ли подсказки адреса на витрине
+       * @example true
+       */
+      enabled?: boolean;
+      /**
+       * @description Провайдер подсказок адреса (для РФ — DaData)
+       * @example dadata
+       * @enum {string}
+       */
+      provider?: "dadata";
+      /**
+       * @description Страна по умолчанию (ISO‑код)
+       * @example RU
+       */
+      country?: string;
+    };
+    AddressSuggestion: {
+      /** @description Отображаемая строка адреса */
+      display?: string;
+      /**
+       * @description ISO‑код страны
+       * @example RU
+       */
+      country?: string;
+      postal_code?: string | null;
+      region?: string | null;
+      city?: string | null;
+      street?: string | null;
+      house?: string | null;
+      /** @description Корпус/строение */
+      block?: string | null;
+      apartment?: string | null;
+      fias_id?: string | null;
+      kladr_id?: string | null;
+      /** Format: float */
+      geo_lat?: number | null;
+      /** Format: float */
+      geo_lon?: number | null;
+    };
   };
   responses: never;
   parameters: {
+    SellerTenantId: string;
+    /** @description Идентификатор магазина. */
+    AgentCommerceTenant?: string;
+    AgentQuoteId: string;
+    /** @description Ключ запроса покупки. Идентификатор расчёта определяет единственный заказ и платёж. */
+    AgentPurchaseIdempotencyKey: string;
+    /** @description Для тестовой ЮKassa обязателен непустой ключ. У остальных провайдеров действует прежний необязательный ключ. */
+    PaymentRefundIdempotencyKey?: string;
     /** @description Reuse to deduplicate writes within 72h */
     IdempotencyKey?: string;
+    /** @description Явный идентификатор корзины. Если не указан — сервер определяет корзину по cookie гостя/пользователя (обратная совместимость). */
+    CartId?: string;
   };
   requestBodies: never;
-  headers: never;
+  headers: {
+    /** @description Гостевой токен при создании заказа или повторе с исходным токеном. Срок действия 48 часов. */
+    GuestOrderSession: string;
+    /** @description URL-кодированная версия принятой оферты. Присутствует после сохранения согласия. */
+    SaleTermsVersion: string;
+    /** @description Allowed requests in the current window */
+    "RateLimit-Limit": number;
+    /** @description Remaining requests in the current window */
+    "RateLimit-Remaining": number;
+    /** @description Seconds until the rate limit window resets */
+    "RateLimit-Reset": number;
+  };
   pathItems: never;
 }
 
 export type $defs = Record<string, never>;
 
 export interface external {
+  "../schemas/dto/attribute_definition.yaml": {
+    /** @description Системный код атрибута (например, color) */
+    code: string;
+    /**
+     * @description Уровень применения атрибута
+     * @enum {string}
+     */
+    scope: "product" | "offer";
+    /**
+     * @description Тип значения
+     * @enum {string}
+     */
+    type: "string" | "number" | "enum" | "boolean" | "ref";
+    /** @description Человекочитаемое имя */
+    title?: string;
+    /**
+     * @description Обязательный атрибут
+     * @default false
+     */
+    required?: boolean;
+    /**
+     * @description Можно ли строить по нему фасеты/фильтры
+     * @default false
+     */
+    facetable?: boolean;
+    /** @description Единица измерения (если применимо) */
+    unit?: string;
+    /** @description Допустимые значения для enum */
+    enum_values?: string[];
+  };
   "../schemas/dto/batch_result.yaml": {
+    /** @description Количество успешных записей */
     succeeded: number;
+    /** @description Количество ошибочных записей */
     failed: number;
     errors?: {
+        /** @description Индекс записи во входном массиве */
         index?: number;
+        /** @description Код ошибки */
         code?: string;
+        /** @description Описание ошибки */
         message?: string;
+        /** @description Произвольные детали */
         details?: {
           [key: string]: unknown;
         };
       }[];
   };
-  "../schemas/dto/channel.yaml": {
-    id: string;
-    type: string;
-    config?: {
-      [key: string]: unknown;
+  "../schemas/dto/cart_item.yaml": {
+    /** @description Название товара */
+    title?: string | null;
+    /** @description Описание выбранного варианта товара */
+    variant_label?: string | null;
+    /** @description Идентификатор офера (варианта) */
+    offer_id: string;
+    /**
+     * Format: decimal
+     * @description Количество (может быть нецелым)
+     */
+    qty: number;
+    /**
+     * Format: decimal
+     * @description Сохранённая цена позиции в GET /cart
+     */
+    price?: number | null;
+    /** @description Снимок цены на момент добавления */
+    price_snapshot?: {
+      /** @description Тип цены (например, retail) */
+      price_type?: string;
+      /** Format: decimal */
+      amount?: number;
+      /** @example RUB */
+      currency?: string;
     };
-    status?: string;
   };
-  "../schemas/dto/offer.yaml": {
-    id?: string;
-    product_id: string;
-    sku: string;
-    barcode?: string;
-    attributes?: {
-      [key: string]: unknown;
+  "../schemas/dto/cart.yaml": {
+    /** @description Идентификатор корзины */
+    id: string;
+    items: external["../schemas/dto/cart_item.yaml"][];
+    /**
+     * @description Валюта корзины
+     * @example RUB
+     */
+    currency: string;
+    /** @description Итоги корзины */
+    totals?: {
+      /**
+       * Format: decimal
+       * @example 1990
+       */
+      items?: number;
+      /**
+       * Format: decimal
+       * @example 100
+       */
+      discount?: number;
+      /**
+       * Format: decimal
+       * @example 1890
+       */
+      total?: number;
     };
-    dimensions?: {
-      [key: string]: unknown;
-    };
-    weight?: number;
+    /** @description Версия для оптимистичных блокировок (If-Match/ETag) */
+    version: number;
     /** Format: date-time */
     updated_at?: string;
   };
+  "../schemas/dto/category.yaml": {
+    /** @description ID категории */
+    id: string;
+    /** @description ID родительской категории */
+    parent_id?: string | null;
+    /** @description Часть пути категории (латиница, -) */
+    slug: string;
+    /** @description Полный путь категории (например, apparel/men/shoes) */
+    path: string;
+    /** @description Название */
+    title: string;
+    /** @description Сортировка */
+    sort?: number;
+  };
+  "../schemas/dto/channel.yaml": {
+    /** @description Идентификатор канала */
+    id: string;
+    /** @description Тип канала (маркетплейс, сайт и т. п.) */
+    type: string;
+    /** @description Конфигурация/секреты */
+    config?: {
+      [key: string]: unknown;
+    };
+    /** @description Статус подключения */
+    status?: string;
+  };
+  "../schemas/dto/facet_bucket.yaml": {
+    /** @description Канонический ASCII-slug значения (для фильтров/URL) */
+    value_slug: string;
+    /** @description Отображаемая метка (RU) */
+    value_label_ru?: string;
+    /** @description Количество товаров/оферов с таким значением */
+    count: number;
+  };
+  "../schemas/dto/gallery_media.yaml": {
+    /** @enum {string} */
+    kind: "image" | "video";
+    /** Format: uri-reference */
+    url: string;
+  };
+  "../schemas/dto/money.yaml": {
+    /** @description Сумма */
+    amount: number;
+    /**
+     * @description Код валюты ISO
+     * @default RUB
+     */
+    currency: string;
+  };
+  "../schemas/dto/offer_public.yaml": {
+    /** @description ID офера */
+    id: string;
+    /** @description ID товара */
+    product_id: string;
+    /** @description Артикул */
+    sku: string;
+    /** @description Положительный остаток на основном складе (main) */
+    in_stock?: boolean;
+    /** @description Доступное количество на основном складе (main). При отсутствии остатка возвращается 0. */
+    available_quantity?: number;
+    /** Format: date-time */
+    updated_at?: string;
+    price?: external["../schemas/dto/price.yaml"];
+    /** @description Описание варианта в Markdown (опционально) */
+    description_md?: string;
+    /** @description HTML-версия описания варианта, генерируется из Markdown */
+    description_html?: string;
+    /** @description Публичные атрибуты варианта (например, color, size) */
+    attributes?: {
+      [key: string]: unknown;
+    };
+    specifications?: external["../schemas/dto/specifications.yaml"];
+    /** @description URL изображений варианта */
+    images?: string[];
+    /** @description Фото и видео варианта в порядке витрины */
+    gallery?: external["../schemas/dto/gallery_media.yaml"][];
+    /** @description URL загруженных роликов и импортированных видео */
+    videos?: string[];
+  };
+  "../schemas/dto/offer.yaml": {
+    /** @description Идентификатор офера (варианта) */
+    id?: string;
+    /** @description Ссылка на товар */
+    product_id: string;
+    /** @description Артикул/sku */
+    sku: string;
+    /** @description Штрихкод */
+    barcode?: string;
+    /** @description Атрибуты уровня варианта */
+    attributes?: {
+      [key: string]: unknown;
+    };
+    /** @description Габариты */
+    dimensions?: {
+      [key: string]: unknown;
+    };
+    /** @description Вес */
+    weight?: number;
+    /** @description Absolute URLs to offer images (variant gallery) */
+    images?: string[];
+    /** @description External video URLs (YouTube/Vimeo/etc). Videos are not stored by us */
+    videos?: string[];
+    /**
+     * Format: date-time
+     * @description Дата обновления
+     */
+    updated_at?: string;
+  };
   "../schemas/dto/order_item.yaml": {
+    /** @description ID офера */
     offer_id: string;
+    /** @description Цена позиции */
     price: number;
+    /** @description Количество */
     qty: number;
+    /** @description Ставка НДС */
     vat?: number;
+    /** @description Применённые скидки */
     discounts?: {
         [key: string]: unknown;
       }[];
+    /** @description Произвольные доп. поля */
     meta?: {
       [key: string]: unknown;
     };
   };
   "../schemas/dto/order.yaml": {
+    /** @description ID заказа */
     id: string;
+    /** @description Внешний ID заказчика/канала */
     external_id?: string;
+    /** @description Канал (идентификатор) */
     channel?: string;
-    /** @enum {string} */
+    /**
+     * @description Статус заказа
+     * @enum {string}
+     */
     status: "new" | "confirmed" | "paid" | "packed" | "shipped" | "delivered" | "cancelled" | "returned";
+    /** @description Клиент */
     customer?: {
       [key: string]: unknown;
     };
+    /** @description Доставка */
     shipping?: {
       [key: string]: unknown;
     };
+    /** @description Оплата */
     payment?: {
       [key: string]: unknown;
     };
+    /** @description ID адреса пользователя из адресной книги */
+    shipping_address_id?: number | null;
+    /** @description Итоговая сумма */
     total: number;
     items?: external["../schemas/dto/order_item.yaml"][];
     /** Format: date-time */
@@ -139,38 +1510,110 @@ export interface external {
     updated_at?: string;
   };
   "../schemas/dto/price.yaml": {
+    /** @description ID офера, к которому относится цена */
     offer_id: string;
+    /** @description Тип цены (retail и т. п.) */
     price_type: string;
+    /** @description Сумма */
     amount: number;
-    /** @default RUB */
+    /**
+     * @description Валюта
+     * @default RUB
+     */
     currency?: string;
+    /** @description Ставка НДС, если применяется */
     vat?: number;
-    /** Format: date-time */
+    /**
+     * Format: date-time
+     * @description Начало действия
+     */
     valid_from?: string;
-    /** Format: date-time */
+    /**
+     * Format: date-time
+     * @description Окончание действия
+     */
     valid_to?: string;
-    /** Format: date-time */
+    /**
+     * Format: date-time
+     * @description Дата обновления
+     */
     updated_at?: string;
   };
-  "../schemas/dto/product.yaml": {
-    id?: string;
-    external_id: string;
+  "../schemas/dto/product_type.yaml": {
+    id: string;
+    code: string;
+    /** @description Человекочитаемое название типа (например, Одежда) */
     title: string;
+    /** @description Определения атрибутов для типа продукта */
+    attribute_definitions?: external["../schemas/dto/attribute_definition.yaml"][];
+    /** @description Подмножество кодов атрибутов уровня офера, задающих варианты (например, color,size) */
+    variant_axes?: string[];
+  };
+  "../schemas/dto/product.yaml": {
+    /** @description Идентификатор товара */
+    id?: string;
+    /** @description Внешний ID из источника */
+    external_id: string;
+    /** @description Название */
+    title: string;
+    /** @description Описание */
     description?: string;
-    brand?: string;
-    category?: string;
+    /** @description ID основной категории */
+    primary_category_id?: string;
+    /** @description Absolute URLs to images (S3/CDN or local in dev) */
     images?: string[];
+    /** @description External video URLs (YouTube/Vimeo/etc) */
+    videos?: string[];
+    /**
+     * Format: uri
+     * @description Preferred image for listing cards
+     */
+    primary_image_url?: string;
+    /** @description Произвольные атрибуты на уровне продукта */
     attributes?: {
       [key: string]: unknown;
     };
-    /** Format: date-time */
+    /**
+     * Format: date-time
+     * @description Дата обновления
+     */
     updated_at?: string;
   };
-  "../schemas/dto/stock.yaml": {
-    warehouse_id: string;
-    offer_id: string;
-    qty: number;
+  "../schemas/dto/review.yaml": {
+    id: string;
+    product_id: string;
+    rating: number;
+    title?: string;
+    body?: string;
+    author?: {
+      display_name: string;
+    };
     /** Format: date-time */
+    created_at: string;
+  };
+  "../schemas/dto/reviews_summary.yaml": {
+    /**
+     * Format: float
+     * @description Средний рейтинг
+     */
+    rating_avg: number;
+    /** @description Количество оценок */
+    rating_count: number;
+  };
+  "../schemas/dto/specifications.yaml": {
+    [key: string]: string | number | boolean | ((string | number | boolean)[]);
+  };
+  "../schemas/dto/stock.yaml": {
+    /** @description Идентификатор склада */
+    warehouse_id: string;
+    /** @description ID офера */
+    offer_id: string;
+    /** @description Остаток */
+    qty: number;
+    /**
+     * Format: date-time
+     * @description Дата обновления
+     */
     updated_at?: string;
   };
 }
@@ -285,12 +1728,51 @@ export interface operations {
       };
     };
   };
+  /**
+   * Создать заказ
+   * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ.
+   */
+  createOrder: {
+    parameters: {
+      header?: {
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+        /** @description Случайный токен гостевого заказа. Витрина может передать его заранее и повторить запрос с тем же токеном. */
+        "X-Guest-Order-Session"?: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["OrderCreateRequest"];
+      };
+    };
+    responses: {
+      /** @description Созданный или исходный заказ */
+      201: {
+        headers: {
+          "X-Sale-Terms-Version": components["headers"]["SaleTermsVersion"];
+          "X-Guest-Order-Session": components["headers"]["GuestOrderSession"];
+        };
+        content: {
+          "application/json": components["schemas"]["OrderCreated"];
+        };
+      };
+      /** @description Конфликт версии оферты или ключа идемпотентности. */
+      409: {
+        content: never;
+      };
+      /** @description Ошибка запроса или недоступный товар. */
+      422: {
+        content: never;
+      };
+    };
+  };
   /** List products delta */
   listProducts: {
     parameters: {
       query?: {
         updated_since?: string;
         limit?: number;
+        cursor?: string;
       };
     };
     responses: {
@@ -304,13 +1786,270 @@ export interface operations {
           "application/json": components["schemas"]["Product"][];
         };
       };
+      /** @description Rate limited */
+      429: {
+        headers: {
+          "RateLimit-Limit": components["headers"]["RateLimit-Limit"];
+          "RateLimit-Remaining": components["headers"]["RateLimit-Remaining"];
+          "RateLimit-Reset": components["headers"]["RateLimit-Reset"];
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
-  /** Batch update of order statuses and tracking */
+  /** Получить действующую оферту и способы получения заказа */
+  getSaleTermsConfig: {
+    responses: {
+      /** @description Текущая версия и ссылка на документ. Оба поля равны null, если оферта не настроена. */
+      200: {
+        content: {
+          "application/json": {
+            tenant_id: string;
+            version: string | null;
+            /** Format: uri */
+            document_url: string | null;
+            sale_settings?: components["schemas"]["ShopSaleSettings"];
+          };
+        };
+      };
+      /** @description Неизвестный домен витрины в режиме SaaS. */
+      404: {
+        content: never;
+      };
+    };
+  };
+  /** Read the requested storefront's published appearance */
+  getStorefrontAppearance: {
+    responses: {
+      /** @description The publication for the storefront resolved from the request host */
+      200: {
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            version: string | null;
+            /** @description Null indicates the standard storefront appearance. */
+            settings: ({
+              /** @enum {string} */
+              theme?: "classic" | "soft";
+              accent?: string;
+              brand?: string | null;
+              headline?: string | null;
+              description?: string | null;
+              logo_url?: string | null;
+              cover_url?: string | null;
+              navigation?: ({
+                  /** @enum {string} */
+                  target: "home" | "catalog" | "account";
+                  label: string;
+                })[];
+            }) | null;
+          };
+        };
+      };
+    };
+  };
+  /**
+   * Публичная конфигурация авторизации для headless витрины
+   * @description Возвращает режим авторизации по email (пароль или одноразовый код), список доступных OAuth-провайдеров и рекомендуемые TTL токенов для UI. Не требует аутентификации, может кэшироваться на 60 секунд на стороне клиента/прокси.
+   */
+  getAuthConfig: {
+    responses: {
+      /** @description Auth config */
+      200: {
+        content: {
+          "application/json": components["schemas"]["AuthConfig"];
+        };
+      };
+    };
+  };
+  /**
+   * Публичная конфигурация автодополнения адреса
+   * @description Возвращает настройки автоподсказок адреса для витрины (включено/выключено, выбранный провайдер и страна по умолчанию). Реальный доступ к стороннему провайдеру (DaData) выполняется сервером платформы; секреты не выдаются на клиент.
+   */
+  getAddressAutocompleteConfig: {
+    responses: {
+      /** @description Address autocomplete config */
+      200: {
+        content: {
+          "application/json": components["schemas"]["AddressAutocompleteConfig"];
+        };
+      };
+    };
+  };
+  /**
+   * Подсказки адресов (проксирование через платформу)
+   * @description Возвращает подсказки адресов для строки запроса. Реализация использует провайдер DaData на стороне серверного слоя (BFF/платформа). Ключи и секреты не доступны на клиенте. Эндпоинт может быть ограничен по rate limit.
+   */
+  suggestAddress: {
+    parameters: {
+      query: {
+        /** @description Строка адреса для подсказки */
+        q: string;
+        /** @description ISO‑код страны (по умолчанию RU) */
+        country?: string;
+        /** @description Максимум результатов */
+        limit?: number;
+      };
+    };
+    responses: {
+      /** @description Массив подсказок адресов */
+      200: {
+        headers: {
+          "RateLimit-Limit": components["headers"]["RateLimit-Limit"];
+          "RateLimit-Remaining": components["headers"]["RateLimit-Remaining"];
+          "RateLimit-Reset": components["headers"]["RateLimit-Reset"];
+        };
+        content: {
+          "application/json": components["schemas"]["AddressSuggestion"][];
+        };
+      };
+    };
+  };
+  /** Список адресов пользователя (адресная книга) */
+  listUserAddresses: {
+    responses: {
+      /** @description Массив адресов пользователя */
+      200: {
+        content: {
+          "application/json": components["schemas"]["UserAddress"][];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /** Добавить адрес в адресную книгу пользователя */
+  createUserAddress: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UserAddressCreate"];
+      };
+    };
+    responses: {
+      /** @description Созданный адрес */
+      201: {
+        content: {
+          "application/json": components["schemas"]["UserAddress"];
+        };
+      };
+      /** @description Validation error */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /** Удалить адрес пользователя */
+  deleteUserAddress: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description No Content */
+      204: {
+        content: never;
+      };
+      /** @description Unauthorized */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /** Обновить адрес пользователя */
+  updateUserAddress: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UserAddressUpdate"];
+      };
+    };
+    responses: {
+      /** @description Обновлённый адрес */
+      200: {
+        content: {
+          "application/json": components["schemas"]["UserAddress"];
+        };
+      };
+      /** @description Validation error */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /**
+   * Обновить статусы заказов
+   * @description Для отсутствующих заказов Core возвращает ошибки по индексам позиций.
+   */
   batchOrderStatuses: {
     parameters: {
       header?: {
-        "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+        /** @description Принимается для совместимости. Повтор того же статуса сохраняет время изменения заказа. */
+        "Idempotency-Key"?: string;
       };
     };
     requestBody: {
@@ -319,44 +2058,1963 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Batch result */
+      /** @description Итоги обновления */
       200: {
         content: {
-          "application/json": components["schemas"]["BatchResult"];
+          "application/json": {
+            succeeded: number;
+            failed: number;
+            errors?: (({
+                index: number;
+                code: string;
+                message: string;
+                details?: {
+                  [key: string]: unknown;
+                } | null;
+              })[]) | null;
+          };
         };
       };
     };
   };
-  /** Public read-only products for storefront */
+  /**
+   * Сверка статусов импортированных заказов
+   * @description Требует ключ интеграции с правом записи. Применяет изменения в указанном канале авторизованного магазина. Повторные и запоздалые статусы сохраняют текущий статус и время изменения заказа. Для найденных заказов сохраняются последний наблюдённый статус, время его обработки и результат сверки.
+   */
+  applyMarketplaceStatuses: {
+    requestBody: {
+      content: {
+        "application/json": {
+          channel: components["schemas"]["MarketplaceChannel"];
+          /** @description Идентификаторы заказов должны быть уникальны в пакете. */
+          items: ({
+              id: string;
+              /** @enum {string} */
+              status: "new" | "processing" | "packed" | "shipped" | "ready_for_pickup" | "delivered" | "cancelled" | "partially_returned" | "returned";
+            })[];
+        };
+      };
+    };
+    responses: {
+      /** @description Итоги сверки статусов */
+      200: {
+        content: {
+          "application/json": {
+            updated: number;
+            unchanged: number;
+            stale: number;
+            missing: number;
+          };
+        };
+      };
+      /** @description Неверный канал или некорректный пакет */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Публичный поиск товаров
+   * @description Доступен без авторизации. Возвращает товары с минимальной обычной ценой по всем вариантам, если такая цена есть. Ценовые и атрибутные фильтры могут совпасть на разных вариантах одного товара. Сравните цены и атрибуты конкретных вариантов по ID товара. Цены каталога уточняются в чекауте.
+   */
   listCatalogProducts: {
     parameters: {
       query?: {
+        /** @description Список ID товаров для выборки (comma-separated). Пример: ids=p-1,p-2. При указании возвращается только подмножество по заданным ID. */
+        ids?: string[];
+        /** @description Путь основной категории без крайних слешей, включая подкатегории */
         category?: string;
+        /** @description Поиск по названию товара без учёта регистра */
         q?: string;
+        /** @description Максимальное число товаров в ответе */
+        limit?: number;
+        /** @description Число пропущенных товаров при заданном limit */
+        offset?: number;
+        /** @description Сортировка: updated_desc, updated_asc, price_asc, price_desc, title_asc, title_desc */
+        sort?: "updated_desc" | "updated_asc" | "price_asc" | "price_desc" | "title_asc" | "title_desc";
+        /** @description Нижняя граница цены (включительно) в денежных единицах каталога. Применяется к обычной цене (regular) варианта. Отрицательная граница игнорируется, нечисловое значение приводит к HTTP 400. */
+        price_min?: number;
+        /** @description Верхняя граница цены (включительно) в денежных единицах каталога. Применяется к обычной цене (regular) варианта. Отрицательная граница игнорируется, нечисловое значение приводит к HTTP 400. */
+        price_max?: number;
+        /**
+         * @description Один URL-кодированный query-параметр со строкой JSON. Ключи объекта — коды атрибутов, значения — массивы строк value_slug. Достаточно одного значения из массива, разные атрибуты должны совпасть одновременно. brand применяется к товару, остальные атрибуты — к одному варианту. Пример в URL: filters=%7B%22color%22%3A%5B%22red%22%5D%7D.
+         * @example {"brand":["acme"],"color":["red","blue"]}
+         */
+        filters?: string;
       };
     };
     responses: {
       /** @description Products */
       200: {
         content: {
-          "application/json": components["schemas"]["Product"][];
+          "application/json": components["schemas"]["ProductPublic"][];
         };
       };
     };
   };
-  /** Public read-only offers for storefront */
+  /**
+   * Публичный список вариантов товара
+   * @description Доступен без авторизации. Возвращает варианты с обычной ценой (regular). Используйте цену и атрибуты для сравнения вариантов одного товара. Цены каталога уточняются в чекауте.
+   */
   listCatalogOffers: {
     parameters: {
       query?: {
+        /** @description ID товара из списка каталога. Без параметра возвращаются варианты всех товаров. */
         product_id?: string;
       };
     };
     responses: {
-      /** @description Offers */
+      /** @description Варианты товаров */
       200: {
         content: {
-          "application/json": components["schemas"]["Offer"][];
+          "application/json": components["schemas"]["OfferPublic"][];
         };
+      };
+    };
+  };
+  /**
+   * Публичная карточка товара
+   * @description Доступна без авторизации. Возвращает характеристики, описание, изображения и варианты товара. Цены каталога уточняются в чекауте.
+   */
+  getCatalogProductById: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Product details */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ProductDetail"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /** Список отзывов по товару (страница/курсором) */
+  listCatalogProductReviews: {
+    parameters: {
+      query?: {
+        cursor?: string;
+        limit?: number;
+      };
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Reviews */
+      200: {
+        content: {
+          "application/json": {
+            items: components["schemas"]["Review"][];
+            next_cursor?: string | null;
+          };
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /**
+   * Фасеты (бакеты значений) для текущей выборки каталога
+   * @description Доступны без авторизации. Возвращает значения и счётчики для уточнения поиска. Используйте value_slug из фасетов атрибутов в параметре filters. Цены каталога уточняются в чекауте.
+   */
+  listFacets: {
+    parameters: {
+      query?: {
+        /** @description ID, код или путь категории. Путь без крайних слешей включает подкатегории. */
+        category?: string;
+        /** @description Поиск по названию товара без учёта регистра */
+        q?: string;
+        /** @description Нижняя граница цены (включительно) в денежных единицах каталога. Применяется к цене варианта. Отрицательная граница игнорируется, нечисловое значение приводит к HTTP 400. */
+        price_min?: number;
+        /** @description Верхняя граница цены (включительно) в денежных единицах каталога. Применяется к цене варианта. Отрицательная граница игнорируется, нечисловое значение приводит к HTTP 400. */
+        price_max?: number;
+        /**
+         * @description Один URL-кодированный query-параметр со строкой JSON. Ключи объекта — коды атрибутов, значения — массивы строк value_slug. Достаточно одного значения из массива, разные атрибуты должны совпасть одновременно. brand применяется к товару, остальные атрибуты — к одному варианту. Пример в URL: filters=%7B%22color%22%3A%5B%22red%22%5D%7D.
+         * @example {"brand":["acme"],"color":["red","blue"]}
+         */
+        filters?: string;
+      };
+    };
+    responses: {
+      /** @description Facet buckets */
+      200: {
+        content: {
+          "application/json": components["schemas"]["FacetsResponse"];
+        };
+      };
+    };
+  };
+  /** Список типов продуктов с определениями атрибутов */
+  listProductTypes: {
+    responses: {
+      /** @description Product types */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ProductType"][];
+        };
+      };
+    };
+  };
+  /** Список категорий (плоский) */
+  listCategories: {
+    responses: {
+      /** @description Categories */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Category"][];
+        };
+      };
+    };
+  };
+  /** Дерево категорий для витрины */
+  getCategoriesTree: {
+    responses: {
+      /** @description Category tree */
+      200: {
+        content: {
+          "application/json": components["schemas"]["CategoryTreeNode"][];
+        };
+      };
+    };
+  };
+  /**
+   * Выдать временную ссылку (pre-signed) для загрузки медиа
+   * @description Возвращает URL и заголовки для прямой загрузки в S3/MinIO. TTL ограничен, в ответ также возвращается публичный URL для чтения.
+   */
+  createMediaUploadUrl: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["MediaUploadRequest"];
+      };
+    };
+    responses: {
+      /** @description Pre-signed PUT URL and headers */
+      200: {
+        content: {
+          "application/json": components["schemas"]["MediaUploadResponse"];
+        };
+      };
+    };
+  };
+  /** Привязать медиа URL к сущности (product/offer) */
+  attachMedia: {
+    requestBody: {
+      content: {
+        "application/json": {
+          /** @enum {string} */
+          entity: "product" | "offer";
+          entity_id: string;
+          /** @enum {string} */
+          kind: "image" | "video";
+          /** Format: uri */
+          url: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Attached */
+      204: {
+        content: never;
+      };
+    };
+  };
+  /** Отвязать медиа URL (product/offer) и при необходимости удалить объект */
+  deleteMedia: {
+    requestBody: {
+      content: {
+        "application/json": {
+          /** @enum {string} */
+          entity: "product" | "offer";
+          entity_id: string;
+          /** Format: uri */
+          url: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
+        content: never;
+      };
+    };
+  };
+  /** Export orders with cursor pagination */
+  exportOrders: {
+    parameters: {
+      query?: {
+        format?: "csv" | "json";
+        cursor?: string;
+        limit?: number;
+      };
+    };
+    responses: {
+      /** @description Exported data */
+      200: {
+        headers: {
+          /** @description attachment filename for csv */
+          "Content-Disposition"?: string;
+          "X-Next-Updated-Since"?: string;
+        };
+        content: {
+          "application/json": components["schemas"]["Order"][];
+          "text/csv": string;
+        };
+      };
+    };
+  };
+  /** Get current profile */
+  me: {
+    responses: {
+      /** @description Current profile */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Profile"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /** Sign up by email */
+  signup: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SignupRequest"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        content: never;
+      };
+      /** @description Email already exists */
+      409: {
+        content: never;
+      };
+    };
+  };
+  /** Confirm email by code */
+  confirmEmail: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ConfirmRequest"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        content: never;
+      };
+      /** @description Invalid code */
+      400: {
+        content: never;
+      };
+    };
+  };
+  /** Login by email/password */
+  login: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LoginRequest"];
+      };
+    };
+    responses: {
+      /** @description Token pair */
+      200: {
+        content: {
+          "application/json": components["schemas"]["TokenResponse"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Register user (password flow)
+   * @description Регистрация пользователя паролем. Если AUTH_MODE=password — создаёт пользователя и возвращает пару токенов. Если AUTH_MODE=otp — работает как алиас к /auth/signup (код подтверждения отправлен на email).
+   */
+  register: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RegisterRequest"];
+      };
+    };
+    responses: {
+      /** @description Token pair (AUTH_MODE=password) */
+      200: {
+        content: {
+          "application/json": components["schemas"]["TokenResponse"];
+        };
+      };
+      /** @description Confirmation required (AUTH_MODE=otp) — код отправлен */
+      202: {
+        content: never;
+      };
+      /** @description Email already exists */
+      409: {
+        content: never;
+      };
+    };
+  };
+  /** Refresh tokens */
+  refresh: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RefreshRequest"];
+      };
+    };
+    responses: {
+      /** @description Token pair */
+      200: {
+        content: {
+          "application/json": components["schemas"]["TokenResponse"];
+        };
+      };
+    };
+  };
+  /** Logout current session */
+  logout: {
+    responses: {
+      /** @description No Content */
+      204: {
+        content: never;
+      };
+    };
+  };
+  /** Request password reset */
+  resetRequest: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ResetRequest"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        content: never;
+      };
+    };
+  };
+  /** Confirm password reset */
+  resetConfirm: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ResetConfirm"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Start demo OAuth flow
+   * @description Available only with ENV set explicitly to dev or test.
+   */
+  oauthStart: {
+    parameters: {
+      path: {
+        provider: "google" | "vk";
+      };
+    };
+    responses: {
+      /** @description Authorization URL and state for the demo flow */
+      200: {
+        content: {
+          "application/json": {
+            /** Format: uri */
+            auth_url: string;
+            state: string;
+          };
+        };
+      };
+      /** @description Demo OAuth unavailable */
+      404: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Demo OAuth callback
+   * @description Available only with ENV set explicitly to dev or test.
+   */
+  oauthCallback: {
+    parameters: {
+      query?: {
+        code?: string;
+      };
+      path: {
+        provider: "google" | "vk";
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        content: never;
+      };
+      /** @description Demo OAuth unavailable */
+      404: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить текущую корзину
+   * @description Для очистки корзины передайте полученный ETag без преобразований в If-Match.
+   */
+  getCart: {
+    parameters: {
+      query?: {
+        cart_id?: components["parameters"]["CartId"];
+      };
+    };
+    responses: {
+      /** @description Current cart */
+      200: {
+        headers: {
+          /** @description Слабый ETag текущей версии корзины. */
+          ETag?: string;
+        };
+        content: {
+          "application/json": components["schemas"]["CurrentCart"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /** Replace entire cart (idempotent) */
+  replaceCart: {
+    parameters: {
+      header?: {
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Cart"];
+      };
+    };
+    responses: {
+      /** @description Cart replaced */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Cart"];
+        };
+      };
+    };
+  };
+  /**
+   * Clear the current session's cart
+   * @description An authenticated buyer or guest session can empty its existing cart in the current storefront.
+   */
+  clearCart: {
+    parameters: {
+      header: {
+        /** @description A single weak cart ETag returned by GET /cart. */
+        "If-Match": string;
+      };
+    };
+    responses: {
+      /** @description Cart emptied */
+      204: {
+        content: never;
+      };
+      /** @description Invalid buyer session */
+      401: {
+        content: never;
+      };
+      /** @description The current session has no cart */
+      404: {
+        content: never;
+      };
+      /** @description If-Match does not match the current cart ETag */
+      409: {
+        content: never;
+      };
+      /** @description A request body is not allowed */
+      422: {
+        content: never;
+      };
+      /** @description If-Match is required */
+      428: {
+        content: never;
+      };
+    };
+  };
+  /** Add or update item (idempotent per offer_id) */
+  addOrUpdateCartItem: {
+    parameters: {
+      query?: {
+        cart_id?: components["parameters"]["CartId"];
+      };
+      header?: {
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          offer_id: string;
+          /** Format: decimal */
+          qty: number;
+          /** @description ETag for optimistic locking */
+          if_match?: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Item upserted, updated cart returned */
+      200: {
+        headers: {
+          ETag?: string;
+        };
+        content: {
+          "application/json": components["schemas"]["Cart"];
+        };
+      };
+    };
+  };
+  /** Remove item */
+  removeCartItem: {
+    parameters: {
+      query?: {
+        cart_id?: components["parameters"]["CartId"];
+      };
+      path: {
+        offer_id: string;
+      };
+    };
+    responses: {
+      /** @description Item removed */
+      200: {
+        headers: {
+          ETag?: string;
+        };
+        content: {
+          "application/json": components["schemas"]["Cart"];
+        };
+      };
+    };
+  };
+  /** Change quantity for item */
+  changeCartItemQty: {
+    parameters: {
+      query?: {
+        cart_id?: components["parameters"]["CartId"];
+      };
+      path: {
+        offer_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** Format: decimal */
+          qty: number;
+          if_match?: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Quantity updated */
+      200: {
+        headers: {
+          ETag?: string;
+        };
+        content: {
+          "application/json": components["schemas"]["Cart"];
+        };
+      };
+    };
+  };
+  /** Apply coupon code to cart */
+  applyCoupon: {
+    requestBody: {
+      content: {
+        "application/json": {
+          code: string;
+          if_match?: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Coupon applied */
+      200: {
+        headers: {
+          ETag?: string;
+        };
+        content: {
+          "application/json": components["schemas"]["Cart"];
+        };
+      };
+    };
+  };
+  /**
+   * Создать платёжный intent
+   * @description Создаёт платёжный intent для заказа через прокси‑шлюз. Возвращает текущий статус и возможное следующее действие (например, redirect_url для 3DS).
+   */
+  createPaymentIntent: {
+    parameters: {
+      header?: {
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PaymentIntentCreate"];
+      };
+    };
+    responses: {
+      /** @description Созданный intent */
+      201: {
+        content: {
+          "application/json": components["schemas"]["PaymentIntent"];
+        };
+      };
+      /** @description Validation error */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /** Получить платёжный intent */
+  getPaymentIntent: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Текущий intent */
+      200: {
+        content: {
+          "application/json": components["schemas"]["PaymentIntent"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /**
+   * Отменить платёжный intent
+   * @description Для тестовой ЮKassa нужен Bearer-ключ интеграции с правом write или readwrite своего магазина. Core использует сохранённый профиль обычного или агентского checkout и сверяет исходный платёж. Запрос отмены к ЮKassa отправляется только при waiting_for_capture. Оплаченный у провайдера платёж сохраняет статус succeeded. Повтор использует то же намерение и не создаёт новую отмену завершённого платежа.
+   */
+  cancelPaymentIntent: {
+    parameters: {
+      header?: {
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+      };
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Подтверждённое состояние платежа после проверки */
+      200: {
+        content: {
+          "application/json": components["schemas"]["PaymentIntent"];
+        };
+      };
+      /** @description Привязка платежа недоступна или проверка ответа провайдера не прошла */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Требуется действующий интеграционный токен */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description У интеграционного ключа нет права записи */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Платёж не найден в области доступа интеграции */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /**
+   * Создать возврат платежа
+   * @description В SaaS используется Bearer-ключ интеграции с правом write или readwrite своего магазина. Для тестовой ЮKassa также нужен Idempotency-Key. Core использует сохранённый профиль исходного обычного или агентского платежа. Повтор ключа с той же суммой возвращает тот же возврат. Для прежнего пути других провайдеров ключ остаётся необязательным.
+   */
+  createPaymentRefund: {
+    parameters: {
+      header?: {
+        "Idempotency-Key"?: components["parameters"]["PaymentRefundIdempotencyKey"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PaymentRefundCreate"];
+      };
+    };
+    responses: {
+      /** @description Новый или уже зарегистрированный возврат */
+      201: {
+        content: {
+          "application/json": components["schemas"]["PaymentRefund"];
+        };
+      };
+      /** @description payment_error. Ключ тестовой ЮKassa отсутствует или повторён с другой суммой, сумма недопустима либо привязка или ответ провайдера не прошли проверку. */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Требуется действующий интеграционный токен */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description У интеграционного ключа нет права записи */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Платёж не найден в области доступа интеграции */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Не прошла валидация тела запроса */
+      422: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /**
+   * Получить статус возврата
+   * @description В SaaS используется Bearer-ключ интеграции с правом read или readwrite своего магазина. Для pending с известным внешним ID Core читает состояние возврата у провайдера с проверкой исходного платежа. Запрос не создаёт возврат и не требует Idempotency-Key.
+   */
+  getPaymentRefund: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Текущее состояние возврата */
+      200: {
+        content: {
+          "application/json": components["schemas"]["PaymentRefund"];
+        };
+      };
+      /** @description Привязка недоступна либо ответ провайдера не прошёл проверку или не получен */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Требуется действующий интеграционный токен */
+      401: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description У интеграционного ключа нет права чтения */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Возврат не найден в области доступа интеграции */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  /**
+   * Вебхук от платёжного провайдера
+   * @description Точка входа событий провайдеров. Подпись и источник проверяются на сервере. Тело запроса передаётся коннектору. В dev/test коннектор dev принимает событие без подписи провайдера. Если настроены API_KEYS, для запроса нужен ключ интеграции с правом записи. Успешная обработка возвращает HTTP 200.
+   */
+  paymentsWebhook: {
+    parameters: {
+      path: {
+        provider: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          [key: string]: unknown;
+        };
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        content: never;
+      };
+      /** @description Invalid signature or payload */
+      400: {
+        content: never;
+      };
+    };
+  };
+  /** Seed demo data (DEV ONLY) */
+  devSeed: {
+    responses: {
+      /** @description No Content */
+      204: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Reset demo data to initial state (DEV ONLY)
+   * @description Available only with ENV set explicitly to dev.
+   */
+  devReset: {
+    responses: {
+      /** @description No Content */
+      204: {
+        content: never;
+      };
+      /** @description Demo reset unavailable */
+      404: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Выдать токен агента
+   * @description Без тела выдаётся токен без лимита суммы. Токен привязан к покупателю и магазину, действует до 15 минут, максимум до истечения токена покупателя. Ответ с Cache-Control: no-store.
+   */
+  createAgentGrant: {
+    parameters: {
+      header?: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["AgentGrantRequest"];
+      };
+    };
+    responses: {
+      /** @description Успешный ответ */
+      201: {
+        content: {
+          "application/json": components["schemas"]["AgentGrant"];
+        };
+      };
+      /** @description unauthorized — требуется действительный токен указанного типа. */
+      401: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description rate_limited — превышен лимит запросов. */
+      429: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+    };
+  };
+  /**
+   * Отозвать поручение агента
+   * @description Отзыв запрещает новые расчёты и покупки. Покупатель сохраняет доступ к уже созданному заказу.
+   */
+  revokeAgentGrant: {
+    parameters: {
+      header?: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+      };
+      path: {
+        grant_id: string;
+      };
+    };
+    responses: {
+      /** @description Поручение отозвано */
+      204: {
+        content: never;
+      };
+      /** @description Требуется токен покупателя */
+      401: {
+        content: never;
+      };
+      /** @description Поручение не найдено у этого покупателя в этом магазине */
+      404: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Рассчитать покупку
+   * @description Самовывоз по обычным ценам (regular) с проверкой остатка основного склада (main). Повторяющиеся позиции объединяются. Итоги строк округляются до двух знаков по правилу half-up. Скидка, доставка и сборы равны нулю. Расчёт действует до 5 минут, максимум до истечения токена агента.
+   */
+  createAgentQuote: {
+    parameters: {
+      header?: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AgentQuoteRequest"];
+      };
+    };
+    responses: {
+      /** @description Успешный ответ */
+      201: {
+        content: {
+          "application/json": components["schemas"]["AgentQuote"];
+        };
+      };
+      /** @description unauthorized — требуется действительный токен указанного типа. */
+      401: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description validation_error, missing_item_identifier, offer_not_found, ambiguous_sku, insufficient_stock, no_price, invalid_currency или currency_mismatch. */
+      422: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description rate_limited — превышен лимит запросов. */
+      429: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+    };
+  };
+  /**
+   * Прочитать расчёт
+   * @description Доступен покупателю, которому принадлежит расчёт, или по токену агента, создавшему расчёт.
+   */
+  getAgentQuote: {
+    parameters: {
+      header?: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+      };
+      path: {
+        quote_id: components["parameters"]["AgentQuoteId"];
+      };
+    };
+    responses: {
+      /** @description Успешный ответ */
+      200: {
+        headers: {
+          "X-Sale-Terms-Version": components["headers"]["SaleTermsVersion"];
+        };
+        content: {
+          "application/json": components["schemas"]["AgentQuote"];
+        };
+      };
+      /** @description unauthorized — требуется действительный токен указанного типа. */
+      401: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description quote_not_found — расчёт отсутствует в области доступа покупателя или токена агента. */
+      404: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description quote_expired — срок расчёта истёк. */
+      410: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description rate_limited — превышен лимит запросов. */
+      429: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+    };
+  };
+  /**
+   * Подтвердить расчёт покупателем
+   * @description Подтверждает сохранённые позиции и сумму после повторной сверки условий. Если магазин настроил оферту, запрос должен содержать её принятую версию. Повторное успешное подтверждение сохраняет confirmed_at.
+   */
+  confirmAgentQuote: {
+    parameters: {
+      header?: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+      };
+      path: {
+        quote_id: components["parameters"]["AgentQuoteId"];
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": {
+          sale_terms_acceptance?: components["schemas"]["SaleTermsAcceptance"];
+        };
+      };
+    };
+    responses: {
+      /** @description Успешный ответ */
+      200: {
+        headers: {
+          "X-Sale-Terms-Version": components["headers"]["SaleTermsVersion"];
+        };
+        content: {
+          "application/json": components["schemas"]["AgentQuote"];
+        };
+      };
+      /** @description unauthorized — требуется действительный токен указанного типа. */
+      401: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description quote_not_found — расчёт отсутствует в области доступа покупателя или токена агента. */
+      404: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description quote_changed означает изменение расчёта или недоступность позиции. Код sale_terms_acceptance_required означает, что требуется согласие с применимой версией оферты. */
+      409: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description quote_expired — срок расчёта истёк. */
+      410: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description rate_limited — превышен лимит запросов. */
+      429: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+    };
+  };
+  /**
+   * Прочитать состояние покупки и платежа
+   * @description Доступен владельцу заказа или по токену агента, создавшему расчёт. Чтение возможно после истечения расчёта при действующем токене. Если заказ уже записан и платёж ещё создаётся, статус pending.
+   */
+  getAgentPurchase: {
+    parameters: {
+      header?: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+      };
+      path: {
+        quote_id: components["parameters"]["AgentQuoteId"];
+      };
+    };
+    responses: {
+      /** @description Успешный ответ */
+      200: {
+        content: {
+          "application/json": components["schemas"]["AgentPurchase"];
+        };
+      };
+      /** @description unauthorized — требуется действительный токен указанного типа. */
+      401: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description purchase_not_found — в области доступа вызывающего покупка отсутствует. */
+      404: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description rate_limited — превышен лимит запросов. */
+      429: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+    };
+  };
+  /**
+   * Оформить заказ и инициировать оплату
+   * @description Запрос без тела. Требуется токен, создавший расчёт. Для первой попытки нужен действующий подтверждённый расчёт. Ядро повторно сверяет условия, фиксирует заказ и идентификатор платежа до обращения к провайдеру. Сумма должна быть больше нуля и не превышать 9999999999.99. Повторы с любым ключом для того же расчёта используют те же идентификаторы, в том числе после истечения расчёта при действующем токене агента. Успешный ответ отражает текущий статус платежа.
+   */
+  purchaseAgentQuote: {
+    parameters: {
+      header: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+        "Idempotency-Key": components["parameters"]["AgentPurchaseIdempotencyKey"];
+      };
+      path: {
+        quote_id: components["parameters"]["AgentQuoteId"];
+      };
+    };
+    responses: {
+      /** @description Успешный ответ */
+      200: {
+        content: {
+          "application/json": components["schemas"]["AgentPurchase"];
+        };
+      };
+      /** @description unauthorized — требуется действительный токен указанного типа. */
+      401: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description quote_not_found — расчёт отсутствует в области доступа покупателя или токена агента. */
+      404: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description quote_unconfirmed — нужно подтверждение покупателя. quote_changed — изменились условия или больше недоступны позиции, цена либо остатки. Нужен новый расчёт и подтверждение. */
+      409: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description quote_expired — срок расчёта истёк. */
+      410: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description validation_error, invalid_idempotency_key или invalid_payment_amount. */
+      422: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description rate_limited — превышен лимит запросов. */
+      429: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description internal_error — внутренняя ошибка сервера. */
+      500: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description payment_provider_unavailable — недоступен профиль или провайдер оплаты. payment_retry_window_expired — истекло окно безопасного повтора создания платежа. */
+      503: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+    };
+  };
+  /**
+   * Список заказов покупателя
+   * @description Заказы текущего покупателя в выбранном магазине, от новых к старым.
+   */
+  listBuyerOrders: {
+    parameters: {
+      query?: {
+        limit?: number;
+      };
+      header?: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+      };
+    };
+    responses: {
+      /** @description Успешный ответ */
+      200: {
+        content: {
+          "application/json": components["schemas"]["BuyerOrderSummary"][];
+        };
+      };
+      /** @description unauthorized — требуется действительный токен указанного типа. */
+      401: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description validation_error — недопустимый limit. */
+      422: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description rate_limited — превышен лимит запросов. */
+      429: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+    };
+  };
+  /** Прочитать свой заказ */
+  getBuyerOrder: {
+    parameters: {
+      header?: {
+        "X-Tenant-Id"?: components["parameters"]["AgentCommerceTenant"];
+      };
+      path: {
+        order_id: string;
+      };
+    };
+    responses: {
+      /** @description Успешный ответ */
+      200: {
+        content: {
+          "application/json": components["schemas"]["BuyerOrderDetail"];
+        };
+      };
+      /** @description unauthorized — требуется действительный токен указанного типа. */
+      401: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description order_not_found — заказ отсутствует в выбранном магазине или принадлежит другому покупателю. */
+      404: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+      /** @description rate_limited — превышен лимит запросов. */
+      429: {
+        content: {
+          "application/json": components["schemas"]["AgentCommerceError"];
+        };
+      };
+    };
+  };
+  /**
+   * Отменить свой неоплаченный заказ в SaaS
+   * @description Отменяет новый заказ без начатой оплаты и освобождает резерв. Повторный запрос возвращает тот же результат.
+   */
+  cancelUnpaidStorefrontOrder: {
+    parameters: {
+      path: {
+        order_id: string;
+      };
+    };
+    responses: {
+      /** @description Заказ отменён */
+      200: {
+        content: {
+          "application/json": {
+            id: string;
+            /** @enum {string} */
+            status: "cancelled";
+          };
+        };
+      };
+      /** @description Требуется токен покупателя. */
+      401: {
+        content: never;
+      };
+      /** @description Заказ недоступен для этой сессии или этого домена. */
+      404: {
+        content: never;
+      };
+      /** @description Текущее состояние заказа или оплаты не позволяет его отменить. */
+      409: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить наблюдения маркетплейса по заказу или SKU
+   * @description Требуются integrations.manage, orders.read и catalog.read. Передайте ровно один точный фильтр order_id или sku.
+   */
+  getSellerSynchronizationDetail: {
+    parameters: {
+      query?: {
+        order_id?: string;
+        sku?: string;
+        channel?: components["schemas"]["MarketplaceChannel"];
+        limit?: number;
+      };
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    responses: {
+      /** @description Наблюдения по найденным заказам магазина */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerSyncDetail"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет прав на детализацию синхронизаций */
+      403: {
+        content: never;
+      };
+      /** @description Некорректный фильтр */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /** Получить настройки и доступные блоки помощника */
+  getSellerAssistantSettings: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    responses: {
+      /** @description Настройки помощника */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerAssistantSettings"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет членства в магазине */
+      403: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Выбрать блоки помощника
+   * @description Блок sync_retry выключен по умолчанию и включается владельцем вместе с sync. Выключение любого из этих блоков завершает действие неподтверждённых предложений.
+   */
+  setSellerAssistantSettings: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          blocks: components["schemas"]["SellerAssistantBlock"][];
+        };
+      };
+    };
+    responses: {
+      /** @description Настройки помощника */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerAssistantSettings"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на изменение настроек */
+      403: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Выдать токен MCP с выбранными блоками
+   * @description Для права preview_sync_retry в запросе должны быть указаны оба блока sync и sync_retry.
+   */
+  issueSellerMcpGrant: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          blocks: components["schemas"]["SellerAssistantBlock"][];
+        };
+      };
+    };
+    responses: {
+      /** @description Новый токен выдаётся один раз */
+      201: {
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            id: string;
+            blocks: components["schemas"]["SellerAssistantBlock"][];
+            /** Format: date-time */
+            expires_at: string;
+            token: string;
+          };
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Запрошенные блоки недоступны для выдачи */
+      403: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Подготовить повтор последней неуспешной сверки
+   * @description Требуются роль владельца, право integrations.manage и включённые блоки sync и sync_retry. Предложение действует 10 минут. Аналогичный вызов preview_sync_retry в MCP требует оба блока в токене.
+   */
+  previewSellerSyncRetry: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          channel: components["schemas"]["MarketplaceChannel"];
+        };
+      };
+    };
+    responses: {
+      /** @description Предложение повтора */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerSyncRetry"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на подготовку повтора */
+      403: {
+        content: never;
+      };
+      /** @description Нет подходящей завершившейся ошибкой сверки */
+      409: {
+        content: never;
+      };
+      /** @description Некорректный канал или поля запроса */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /** Показать последние предложения и постановки повтора в очередь */
+  listSellerSyncRetries: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    responses: {
+      /** @description До 20 последних предложений. Статус queued означает постановку в очередь. */
+      200: {
+        content: {
+          "application/json": {
+            records: components["schemas"]["SellerSyncRetry"][];
+          };
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на чтение журнала */
+      403: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Подтвердить постановку повтора в очередь
+   * @description Владелец подтверждает предложение в кабинете со своей сессией. Сверка может обновить статусы заказов магазина без отправки статусов наружу. Повтор подтверждения того же предложения не создаёт ещё одно задание.
+   */
+  confirmSellerSyncRetry: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Постановка подтверждена */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerSyncRetry"];
+        };
+      };
+      /** @description Требуется сессия владельца кабинета */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на подтверждение или отозван исходный грант */
+      403: {
+        content: never;
+      };
+      /** @description Предложение недоступно в запрошенном магазине */
+      404: {
+        content: never;
+      };
+      /** @description Предложение просрочено или исходная сверка больше не подходит */
+      409: {
+        content: never;
+      };
+      /** @description Некорректный идентификатор или непустое тело запроса */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить сводку или детали синхронизаций
+   * @description Для сводки доступен блок sync. Запрос с order_id или sku и вызов get_sync_status через MCP с такими аргументами требуют блоки sync, orders и catalog.
+   */
+  getSellerAssistantSyncReport: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SellerSyncSummaryQuery"] | components["schemas"]["SellerSyncDetailQuery"];
+      };
+    };
+    responses: {
+      /** @description Сводка или детали синхронизаций */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerSyncSummary"] | components["schemas"]["SellerSyncDetail"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет прав на запрошенные данные */
+      403: {
+        content: never;
+      };
+      /** @description Некорректный фильтр */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Запросить отчёт у помощника продавца
+   * @description Явный точный фильтр order_id=… или sku=… запрашивает детали сверки без обращения к модели. Допускаются channel=… и limit=… . Значение фильтра с пробелами можно заключить в кавычки.
+   */
+  askSellerAssistant: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** @example Сверка sku=SKU-1 channel=ozon limit=5 */
+          text: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Отчёт помощника */
+      200: {
+        content: {
+          "application/json": OneOf<[components["schemas"]["SellerSyncDetail"], components["schemas"]["SellerSyncSummary"], {
+            /** @enum {string} */
+            block: "catalog" | "orders" | "appearance";
+            records: Record<string, never>[];
+            one_c_configured?: boolean | null;
+          }]>;
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет прав на запрошенные данные */
+      403: {
+        content: never;
+      };
+      /** @description Некорректный запрос */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /** Получить тариф, квоты и расход помощника магазина */
+  getSellerHostingSummary: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    responses: {
+      /** @description Тариф, счета и учёт помощника за календарный месяц UTC */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerHostingSummary"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права billing.manage */
+      403: {
+        content: never;
+      };
+    };
+  };
+  /** Получить учёт помощника за календарный месяц UTC */
+  getOperatorAiUsage: {
+    parameters: {
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description Границы месяца и итоговые показатели */
+      200: {
+        content: {
+          "application/json": components["schemas"]["AiUsageTotals"] & {
+            period: {
+              /**
+               * Format: date-time
+               * @description Включительная граница UTC
+               */
+              start: string;
+              /**
+               * Format: date-time
+               * @description Исключительная граница UTC
+               */
+              end: string;
+            };
+          };
+        };
+      };
+      /** @description Требуется токен оператора биллинга */
+      401: {
+        content: never;
+      };
+    };
+  };
+  /** Записать событие с явно заданной стоимостью */
+  recordOperatorAiUsage: {
+    parameters: {
+      path: {
+        tenant_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** Format: uuid */
+          event_id: string;
+          /** Format: date-time */
+          occurred_at: string;
+          tokens: number;
+          cost_microrubles: number;
+        };
+      };
+    };
+    responses: {
+      /** @description Событие принято или уже учтено */
+      202: {
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            event_id: string;
+          };
+        };
+      };
+      /** @description Требуется токен оператора биллинга */
+      401: {
+        content: never;
+      };
+      /** @description Магазин не найден */
+      404: {
+        content: never;
+      };
+      /** @description Событие с таким ID уже существует с другими данными */
+      409: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Расхождения при сверке тестовых платежей и возвратов
+   * @description Журнал чтения для владельца магазина с правом billing.manage. Записи сортируются от последнего обнаружения. has_more указывает наличие записей за пределами выбранного лимита.
+   */
+  listSellerPaymentDiscrepancies: {
+    parameters: {
+      query?: {
+        state?: "open" | "resolved";
+        limit?: number;
+        /** @description Точный идентификатор заказа Core */
+        order_id?: string;
+      };
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    responses: {
+      /** @description Расхождения в выбранном состоянии */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerPaymentDiscrepancies"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на чтение журнала */
+      403: {
+        content: never;
+      };
+      /** @description Некорректный фильтр */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить сведения о заказе в кабинете продавца
+   * @description Требуется право orders.read для указанного магазина.
+   */
+  getSellerOrderDetail: {
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description Заказ продавца */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerOrderDetail"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на чтение заказов магазина */
+      403: {
+        content: never;
+      };
+      /** @description Заказ не найден в магазине */
+      404: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Сверить оплату заказа витрины SaaS
+   * @description После возврата с платёжной формы запрос получает подтверждённое состояние из Core.
+   */
+  getStorefrontOrderPayment: {
+    parameters: {
+      path: {
+        order_id: string;
+      };
+    };
+    responses: {
+      /** @description Текущее состояние оплаты и резерва */
+      200: {
+        content: {
+          "application/json": components["schemas"]["StorefrontOrderPayment"];
+        };
+      };
+      /** @description Требуется токен покупателя или гостевого заказа. */
+      401: {
+        content: never;
+      };
+      /** @description Заказ недоступен для этой сессии или этого домена. */
+      404: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Начать или восстановить оплату заказа витрины SaaS
+   * @description Core использует сохранённые сумму, валюту и профиль провайдера. Повтор использует тот же идентификатор платежа.
+   */
+  startStorefrontOrderPayment: {
+    parameters: {
+      path: {
+        order_id: string;
+      };
+    };
+    responses: {
+      /** @description Текущее состояние оплаты, резерва и доступное действие */
+      200: {
+        content: {
+          "application/json": components["schemas"]["StorefrontOrderPayment"];
+        };
+      };
+      /** @description Требуется токен покупателя или гостевого заказа. */
+      401: {
+        content: never;
+      };
+      /** @description Заказ недоступен для этой сессии или этого домена. */
+      404: {
+        content: never;
       };
     };
   };

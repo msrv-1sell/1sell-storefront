@@ -59,8 +59,8 @@ export default withStore(async (req, res, store) => {
 
     res.setHeader('Content-Type', 'application/json')
     res.end(text)
-  } catch (error) {
-    console.error('Address suggest error:', error)
+  } catch {
+    console.error('Address suggest: Core request or response failed')
     return res.status(503).json({ error: 'Core API unavailable' })
   }
 })

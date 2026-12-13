@@ -3,13 +3,19 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
 
-VERSION = "0.1.36"
+VERSION = "0.1.37"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
+GENERATED = ROOT / "lib/generated/core.d.ts"
+SELLER = "/seller/shops/{tenant_id}"
+RETRIES = SELLER + "/assistant/sync-retries"
+MARKETPLACE_CHANNELS = {"ozon", "ozon-sandbox", "wildberries", "wildberries-sandbox",
+                        "yandex-market", "yandex-market-test"}
 OPERATIONS = {
     "/agent-checkout/grants": ("post",),
     "/agent-checkout/grants/{grant_id}/revoke": ("post",),
@@ -17,6 +23,24 @@ OPERATIONS = {
     "/agent-checkout/quotes/{quote_id}/confirm": ("post",),
     "/agent-checkout/quotes/{quote_id}/purchase": ("get", "post"),
     "/account/orders": ("get",),
+    "/orders/{order_id}": ("get",),
+    "/orders/{order_id}/cancel": ("post",),
+    "/orders/{order_id}/checkout/payment": ("get", "post"),
+    "/orders/statuses:batch": ("patch",),
+    "/orders/marketplace-statuses:batch": ("patch",),
+    "/payments/intents/{id}": ("post",),
+    "/payments/refunds": ("post",),
+    "/payments/refunds/{id}": ("get",),
+    "/cart": ("get", "delete"),
+    SELLER + "/orders/detail": ("get",),
+    SELLER + "/synchronizations/detail": ("get",),
+    SELLER + "/assistant/report/sync": ("post",),
+    SELLER + "/payment-discrepancies": ("get",),
+    SELLER + "/hosting": ("get",),
+    RETRIES: ("get",),
+    RETRIES + "/preview": ("post",),
+    RETRIES + "/{id}/confirm": ("post",),
+    "/internal/v1/billing/tenants/{tenant_id}/ai-usage": ("get",),
 }
 
 
@@ -40,6 +64,227 @@ def unpack_contract(path: Path, directory: Path) -> Path:
     return directory / entry
 
 
+def references(value):
+    if isinstance(value, dict):
+        if "$ref" in value:
+            yield value["$ref"]
+        for item in value.values():
+            yield from references(item)
+    if isinstance(value, list):
+        for item in value:
+            yield from references(item)
+
+
+def json_pointer(document, fragment):
+    if not fragment:
+        return document
+    if not fragment.startswith("/"):
+        raise ValueError(f"Expected a JSON pointer, got {fragment!r}")
+    for token in fragment[1:].split("/"):
+        key = token.replace("~1", "/").replace("~0", "~")
+        document = document[int(key)] if isinstance(document, list) else document[key]
+    return document
+
+
+def validate_references(source, document):
+    root = source.parent.parent if source.parent.name == "http" else source.parent
+    documents = {source: document}
+    pending = [source]
+    while pending:
+        path = pending.pop()
+        for reference in references(documents[path]):
+            uri = urlsplit(reference)
+            relative = Path(unquote(uri.path))
+            target = (path.parent / relative).resolve() if uri.path else path
+            if (uri.scheme or uri.netloc or uri.query or relative.is_absolute()
+                    or not target.is_relative_to(root) or not target.is_file()):
+                raise ValueError(f"Non-local or missing reference {reference!r} in {path}")
+            if target not in documents:
+                documents[target] = yaml.safe_load(target.read_bytes())
+                pending.append(target)
+            try:
+                json_pointer(documents[target], unquote(uri.fragment))
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                raise ValueError(f"Invalid reference {reference!r} in {path}") from error
+    return len(documents)
+
+
+def expect(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def constraints(node, label, **expected):
+    for key, value in expected.items():
+        expect(node.get(key) == value, f"{label} requires {key}={value!r}")
+
+
+def responses(operation, label, *statuses):
+    for status in statuses:
+        expect(status in operation.get("responses", {}), f"{label} must describe HTTP {status}")
+    return operation["responses"]
+
+
+def json_schema(container):
+    return container["content"]["application/json"]["schema"]
+
+
+def validate_operations(document):
+    paths = document["paths"]
+    for route, methods in OPERATIONS.items():
+        for method in methods:
+            expect(method in paths.get(route, {}), f"Missing operation {method.upper()} {route}")
+
+    def internal(schema):
+        ref = schema.get("$ref")
+        return json_pointer(document, ref[1:]) if ref and ref.startswith("#") else schema
+
+    def parts(schema):
+        value = internal(schema)
+        yield value
+        for part in value.get("allOf", []):
+            yield from parts(part)
+
+    def response(path, method="get", status="200"):
+        return json_schema(responses(paths[path][method], f"{method.upper()} {path}", status)[status])
+
+    def schema_fields(schema):
+        fields = {}
+        required = set()
+        for part in parts(schema):
+            fields.update(part.get("properties", {}))
+            required.update(part.get("required", []))
+        return fields, required
+
+    def parameters(path, method, location):
+        items = paths[path].get("parameters", []) + paths[path][method].get("parameters", [])
+        return {detail["name"]: detail for item in items if (detail := internal(item)).get("in") == location}
+
+    batch = "/orders/statuses:batch"
+    expect("post" not in paths[batch], f"{batch} must describe the implemented PATCH method")
+    updates = json_schema(paths[batch]["patch"]["requestBody"])
+    constraints(updates, f"PATCH {batch}", type="array")
+    update_fields, update_required = schema_fields(updates["items"])
+    expect({"id", "status"} <= update_required, f"PATCH {batch} requires id and status")
+    for name in ("id", "status"):
+        constraints(update_fields[name], f"PATCH {batch} {name}", type="string")
+    result_fields, result_required = schema_fields(response(batch, "patch"))
+    expect({"succeeded", "failed"} <= result_required, f"PATCH {batch} must report both totals")
+    for name in ("succeeded", "failed"):
+        constraints(result_fields[name], f"PATCH {batch} {name}", type="integer", minimum=0)
+    errors = internal(result_fields["errors"])
+    constraints(errors, f"PATCH {batch} errors", type="array", nullable=True)
+    _, error_required = schema_fields(errors["items"])
+    expect({"index", "code", "message"} <= error_required, f"PATCH {batch} must describe indexed errors")
+
+    purchase = "/agent-checkout/quotes/{quote_id}/purchase"
+    payment = "/orders/{order_id}/checkout/payment"
+    for path, method in ((payment, "get"), (payment, "post"), (purchase, "get"), (purchase, "post"),
+                         ("/orders/{order_id}", "get"), (SELLER + "/orders/detail", "get")):
+        label = f"{method.upper()} {path} refund_summary"
+        fields, required = schema_fields(response(path, method))
+        expect("refund_summary" in fields and "refund_summary" not in required, f"{label} must be optional")
+        summary = internal(fields["refund_summary"])
+        constraints(summary, label, type="object", nullable=True)
+        expect(set(summary["required"]) == {"currency", "refunded_amount", "pending_amount"},
+               f"{label} has an unexpected set of required fields")
+        for name in summary["required"]:
+            constraints(summary["properties"][name], f"{label}.{name}", type="string")
+
+    cart = "/cart"
+    etag = responses(paths[cart]["get"], "GET /cart", "200")["200"].get("headers", {}).get("ETag", {})
+    constraints(internal(etag).get("schema", {}), "GET /cart ETag", type="string")
+    delete = paths[cart]["delete"]
+    if_match = parameters(cart, "delete", "header").get("If-Match", {})
+    constraints(if_match, "DELETE /cart If-Match", required=True)
+    constraints(if_match.get("schema", {}), "DELETE /cart If-Match", type="string")
+    empty = responses(delete, "DELETE /cart", "204", "409", "428")["204"]
+    expect("content" not in internal(empty) and "requestBody" not in delete, "DELETE /cart must use empty bodies")
+    expect("cart_id" not in parameters(cart, "delete", "query"), "DELETE /cart must use the current session")
+
+    detail_path = SELLER + "/synchronizations/detail"
+    filters = parameters(detail_path, "get", "query")
+    report_path = SELLER + "/assistant/report/sync"
+    report = paths[report_path]["post"]
+    report_queries = [internal(item) for item in json_schema(report["requestBody"])["oneOf"]]
+    detail_queries = [item for item in report_queries if "order_id" in item.get("properties", {})]
+    expect(len(detail_queries) == 1, "POST sync must have one detail request schema")
+    detail_query = detail_queries[0]
+    report_fields = detail_query["properties"]
+    selector_names = {"order_id", "sku"}
+    for name, length in (("order_id", 64), ("sku", 128)):
+        bounds = {"type": "string", "minLength": 1, "maxLength": length, "pattern": r"\S"}
+        constraints(filters[name]["schema"], f"GET sync {name}", **bounds)
+        constraints(report_fields[name], f"POST sync {name}", **bounds)
+        branches = [item for item in detail_query["oneOf"] if item.get("required") == [name]]
+        expect(len(branches) == 1, f"POST sync requires an exclusive {name} filter")
+        branch = branches[0]
+        other, = selector_names - {name}
+        constraints(branch["properties"][other], f"POST sync {other} with {name}", nullable=True, enum=[None])
+    for label, limit in (("GET sync", filters["limit"]["schema"]), ("POST sync", report_fields["limit"])):
+        constraints(limit, label, minimum=1, maximum=20, default=10)
+    for label, channel in (("GET sync", filters["channel"]["schema"]), ("POST sync", report_fields["channel"])):
+        expect(MARKETPLACE_CHANNELS <= set(internal(channel).get("enum", [])),
+               f"{label} must include the supported marketplace channels")
+    expect(any(not item.get("required") and selector_names.isdisjoint(item.get("properties", {}))
+               for item in report_queries), "POST sync must keep the original summary request")
+    detail = internal(response(detail_path))
+    report_results = [internal(item) for item in response(report_path, "post")["oneOf"]]
+    expect(detail in report_results and any("one_c_configured" in item.get("properties", {}) for item in report_results),
+           "POST sync must support both detail and the original summary response")
+    constraints(detail["properties"]["detail"], "Sync detail marker", enum=[True])
+    observations = detail["properties"]["records"]["items"]
+    expect({"order_id", "sku", "channel", "status", "observed_status", "observed_at", "outcome"}
+           <= set(observations["required"]), "Sync detail must describe each observation")
+    for name in ("sku", "observed_status", "observed_at", "outcome"):
+        constraints(observations["properties"][name], f"Sync detail {name}", nullable=True)
+    constraints(observations["properties"]["outcome"], "Sync detail outcome", enum=["updated", "unchanged", "stale", None])
+    constraints(detail["properties"]["has_more"], "Sync detail has_more", type="boolean")
+
+    discrepancies = SELLER + "/payment-discrepancies"
+    expect(not {"post", "put", "patch", "delete"}.intersection(paths[discrepancies]),
+           "The payment discrepancy journal must be read-only")
+    journal_query = parameters(discrepancies, "get", "query")
+    constraints(journal_query["state"]["schema"], "Discrepancy state", enum=["open", "resolved"], default="open")
+    constraints(journal_query["limit"]["schema"], "Discrepancy limit", minimum=1, maximum=50, default=20)
+    constraints(journal_query["order_id"]["schema"], "Discrepancy order_id", type="string", minLength=1, maxLength=64)
+    journal = internal(response(discrepancies))["properties"]
+    constraints(journal["has_more"], "Discrepancy has_more", type="boolean")
+    entry = journal["records"]["items"]
+    expect(set(entry["required"]) == {"order_id", "operation", "reason", "first_seen_at", "last_seen_at", "resolved_at"},
+           "Discrepancy response must describe the public journal fields")
+    constraints(entry, "Discrepancy record", additionalProperties=False)
+    constraints(entry["properties"]["operation"], "Discrepancy operation", enum=["payment", "refund"])
+    constraints(entry["properties"]["reason"], "Discrepancy reason", enum=["invalid_response"])
+    constraints(entry["properties"]["resolved_at"], "Discrepancy resolved_at", nullable=True, format="date-time")
+
+    preview = RETRIES + "/preview"
+    confirm = RETRIES + "/{id}/confirm"
+    preview_body = json_schema(paths[preview]["post"]["requestBody"])
+    constraints(preview_body, "Retry preview", required=["channel"])
+    expect(MARKETPLACE_CHANNELS <= set(internal(preview_body["properties"]["channel"]).get("enum", [])),
+           "Retry preview must include the supported marketplace channels")
+    confirmation = paths[confirm]["post"]
+    responses(confirmation, "Retry confirmation", "200", "403", "404", "409")
+    expect("requestBody" not in confirmation, "Retry confirmation must not require a body")
+    retry = internal(response(preview, "post"))
+    retry_list = internal(response(RETRIES))["properties"]["records"]
+    constraints(retry_list, "Retry list", maxItems=20)
+    expect(retry == internal(response(confirm, "post")) == internal(retry_list["items"]),
+           "Retry preview, confirmation, and list must share the proposal schema")
+    constraints(retry["properties"]["state"], "Retry state", enum=["pending", "expired", "stale", "queued"])
+    constraints(retry["properties"]["source"], "Retry source", enum=["cabinet", "mcp"])
+    constraints(retry["properties"]["confirmed_at"], "Retry confirmed_at", nullable=True, format="date-time")
+
+    hosting = internal(response(SELLER + "/hosting"))["properties"]["ai_usage"]
+    operator = response("/internal/v1/billing/tenants/{tenant_id}/ai-usage")
+    for label, schema in (("Seller hosting", hosting), ("Operator AI usage", operator)):
+        fields, required = schema_fields(schema)
+        for name in ("tokens", "cost_microrubles", "gitsell_credits", "unpriced_events"):
+            expect(name in required, f"{label} must include {name}")
+            constraints(fields[name], f"{label} {name}", type="string", pattern="^[0-9]+$")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Check the storefront's pinned Core OpenAPI contract")
     parser.add_argument("source", nargs="?", type=Path, help="local OpenAPI YAML or contracts .tar.gz")
@@ -54,20 +299,24 @@ def main() -> None:
             raise ValueError(f"Expected an OpenAPI document in {source}")
         if document.get("openapi") != "3.0.3" or document.get("info", {}).get("version") != VERSION:
             raise ValueError(f"Expected Core OpenAPI {VERSION} (OpenAPI 3.0.3) in {source}")
-        paths = document.get("paths", {})
-        for route, methods in OPERATIONS.items():
-            for method in methods:
-                if method not in paths.get(route, {}):
-                    raise ValueError(f"Missing operation {method.upper()} {route}")
+        documents = validate_references(contract, document)
+        validate_operations(document)
 
+        output = directory / "core.d.ts"
         subprocess.run(
             ["npm", "exec", "--no", "--", "openapi-typescript", str(contract),
-             "-o", str(directory / "core.d.ts")],
+             "-o", str(output)],
             cwd=ROOT,
             check=True,
         )
-        print(f"Core OpenAPI {VERSION} verified from {source}")
+        if contract == (ROOT / MEMBER).resolve():
+            expect(output.read_bytes() == GENERATED.read_bytes(),
+                   "Generated Core types differ. Run npm run gen:types to update the pinned types.")
+        print(f"Core OpenAPI {VERSION} verified from {source} ({documents} referenced documents)")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyError, ValueError) as error:
+        raise SystemExit(f"Invalid Core contract: {error}") from None

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Cart, readCart, writeCart, addToCart, removeFromCart, setQty, recalc } from "./cart";
-import { cartClient, ServerCart, ServerCartItem } from "./cart_client";
+import { cartClient, type CartItemQuantity, type ServerCart } from "./cart_client";
 import { useToast } from "./toast";
 import { canOrderOffer } from "./api";
 
@@ -11,11 +11,21 @@ type CartContextValue = {
   add: (item: CartAddition) => Promise<void>;
   remove: (productId: string) => Promise<void>;
   update: (productId: string, qty: number) => Promise<void>;
-  clear: () => Promise<void>;
+  clear: (expected?: readonly CartItemQuantity[]) => Promise<void>;
   isLoading: boolean;
 };
 
 const Ctx = createContext<CartContextValue | null>(null);
+
+function storefrontCart(cart: ServerCart): Cart {
+  return recalc({ items: cart.items.map(item => ({
+    productId: item.offer_id,
+    title: item.title || 'Товар недоступен',
+    variantLabel: item.variant_label ?? undefined,
+    qty: item.qty,
+    price: item.price,
+  })) });
+}
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [cart, setCart] = useState<Cart>({ items: [] });
@@ -32,16 +42,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const loadCartFromServer = useCallback(async () => {
     try {
       const response = await cartClient.getCart();
-      if (response.data) {
-        // Преобразуем серверную корзину и считаем total локально (избегаем расхождений)
-        const mapped = response.data.items.map(i => ({
-          productId: i.offer_id,
-          title: i.title || `Товар ${i.offer_id}`,
-          qty: i.qty,
-          price: i.price
-        }));
-        setCart(recalc({ items: mapped }));
-      }
+      if (response.data) setCart(storefrontCart(response.data));
     } catch (e) {
       console.error('Failed to load cart from server:', e);
     }
@@ -205,16 +206,28 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setIsLoading(false);
       }
     },
-    clear: async () => {
+    clear: async (expected = cart.items.map(item => ({ offer_id: item.productId, qty: item.qty }))) => {
       setIsLoading(true);
       try {
-        const response = await cartClient.clearCart();
-        if (!response.error) {
-          setCart({ items: [] });
-          show({ type: 'success', text: 'Корзина очищена' });
-        } else {
-          throw new Error(response.error);
+        const { data, etag, error } = await cartClient.getCart();
+        if (!data || !etag) throw new Error(error || 'Версия корзины недоступна');
+
+        const quantities = new Map(expected.map(item => [item.offer_id, item.qty]));
+        if (data.items.length !== quantities.size || data.items.some(item => quantities.get(item.offer_id) !== item.qty)) {
+          setCart(storefrontCart(data));
+          show({ type: 'error', text: 'Корзина изменилась и сохранена' });
+          return;
         }
+        const response = await cartClient.clearCart(etag);
+        if (response.status === 409) {
+          await loadCartFromServer();
+          show({ type: 'error', text: 'Корзина изменилась и сохранена' });
+          return;
+        }
+        if (response.status !== 204) throw new Error(response.error || `HTTP ${response.status}`);
+
+        setCart({ items: [] });
+        show({ type: 'success', text: 'Корзина очищена' });
       } catch (e) {
         console.error('Failed to clear cart:', e);
         show({ type: 'error', text: 'Ошибка при очистке корзины' });
@@ -222,7 +235,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setIsLoading(false);
       }
     },
-  }), [cart, isLoading, show]);
+  }), [cart, isLoading, loadCartFromServer, show]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
