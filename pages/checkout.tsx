@@ -3,7 +3,10 @@ import type { components } from "../lib/generated/core";
 import { SaleTermsConsent, SellerTerms } from "../components/SaleTerms";
 import { formatSaleAmount, SaleTermsState } from "../lib/sale-terms";
 import { storeSaleTerms } from "../lib/server/sale-terms";
-import { checkoutProvidersSchema, emptyCheckoutProviders, formatShippingWindow, shippingQuoteError, type CheckoutProviders } from "../lib/checkout-providers";
+import {
+  checkoutProvidersSchema, emptyCheckoutProviders, formatShippingWindow, recipientAddressSchema,
+  recipientNameSchema, recipientPhoneSchema, shippingQuoteError, type CheckoutProviders,
+} from "../lib/checkout-providers";
 import { storeCheckoutProviders } from "../lib/server/checkout-providers";
 import { useShippingQuote } from "../lib/hooks/useShippingQuote";
 import { createStoreApi } from "../lib/server/store-api";
@@ -92,6 +95,12 @@ type CheckoutSubmission = {
   seller?: string;
   buyerToken: string | undefined;
 };
+const recipientFields = {
+  name: { schema: recipientNameSchema, error: 'Укажите ФИО получателя' },
+  phone: { schema: recipientPhoneSchema, error: 'Укажите телефон получателя в формате +79990000000' },
+  address: { schema: recipientAddressSchema, error: 'Укажите адрес получателя' },
+};
+type RecipientField = keyof typeof recipientFields;
 
 export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ req, res }) => {
   res.setHeader("Cache-Control", "private, no-store");
@@ -109,12 +118,13 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
   const [carrierCity, setCarrierCity] = useState<number | null>(null);
   const [refreshedProviders, setRefreshedProviders] = useState<CheckoutProviders>();
   const [checkingProviders, setCheckingProviders] = useState(false);
-  const [providerNotice, setProviderNotice] = useState<'disabled' | 'city' | 'unavailable'>();
+  const [providerNotice, setProviderNotice] = useState<'disabled' | 'city' | 'mode' | 'unavailable'>();
   const providerRequest = useRef<AbortController | null>(null);
   const currentProviders = refreshedProviders ?? providers;
   const terms = saleTerms?.terms;
   const options = saas ? terms?.shipping : undefined;
   const cdek = saas ? currentProviders.shipping.find(provider => provider.id === 'cdek' && provider.cities.length > 0) : undefined;
+  const deliveryMode = cdek?.delivery_mode ?? 'pickup_point';
   const fallback = options && (options.delivery ? 'delivery' : 'pickup');
   const fulfillmentMethod = deliveryChoice === 'carrier' && cdek
     ? 'carrier'
@@ -128,7 +138,10 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
   const termsReady = !saleTerms?.required || accepted;
   const router = useRouter();
   const { cart, clear, isLoading: cartLoading } = useCart();
-  const delivery = useShippingQuote(carrier ? carrierCity : null, cart.items);
+  const delivery = useShippingQuote(carrier ? carrierCity : null, cart.items, deliveryMode);
+  const door = carrier && deliveryMode === 'door';
+  const collectsRecipient = carrier && (delivery.quote ? !!delivery.quote.delivery_mode : !!cdek?.delivery_mode);
+  const carrierReady = !!delivery.quote && (door || !!delivery.point);
   useEffect(() => () => {
     providerRequest.current?.abort();
     providerRequest.current = null;
@@ -138,6 +151,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
   const [unconfirmed, setUnconfirmed] = useState<CheckoutSubmission>();
   const [result, setResult] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [recipientError, setRecipientError] = useState<RecipientField>();
   const [loading, setLoading] = useState(false);
   const [paymentIntent, setPaymentIntent] = useState<string | null>(null);
   const [clientSecret, setClientSecret] = useState<string | null>(null);
@@ -149,6 +163,9 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [recipientAddress, setRecipientAddress] = useState("");
+  const nameValid = collectsRecipient ? recipientNameSchema.safeParse(name).success : name.trim().length >= 2;
+  const visibleError = error ?? (recipientError && recipientFields[recipientError].error);
   const [line1, setLine1] = useState("");
   const [city, setCity] = useState("");
   const [zip, setZip] = useState("");
@@ -161,6 +178,14 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [showNewAddressForm, setShowNewAddressForm] = useState(false);
   const [addressFormSubmitting, setAddressFormSubmitting] = useState(false);
+
+  useEffect(() => setRecipientError(undefined), [fulfillmentMethod, deliveryMode, collectsRecipient]);
+
+  function clearRecipientError(field: RecipientField, value: string) {
+    if (recipientError === field && recipientFields[field].schema.safeParse(value).success) {
+      setRecipientError(undefined);
+    }
+  }
 
   // Чтение конфигурации адреса
   const { config: addressConfig, isLoading: addressConfigLoading, error: addressConfigErrorData } = useAddressConfig();
@@ -388,6 +413,9 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
       delivery.cancel();
       setCarrierCity(null);
       setProviderNotice('city');
+    } else if ((carrier.delivery_mode ?? 'pickup_point') !== deliveryMode) {
+      delivery.cancel();
+      setProviderNotice('mode');
     }
   }
 
@@ -433,6 +461,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
     e.preventDefault();
     if (submittingOrder.current || unconfirmed || providerRequest.current) return;
     setError(null);
+    setRecipientError(undefined);
     setResult(null);
     if (!termsReady) {
       setError("Подтвердите действующую версию условий продажи");
@@ -448,7 +477,6 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
     
     setSubmitted(true);
     const emailValid = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
-    const nameValid = name.trim().length >= 2;
     const addressValid = !needsAddress || (loggedIn ? !!selectedAddressId : (
       useAutocomplete
         ? !!(line1.trim() && selectedAddressSuggestion)
@@ -456,7 +484,8 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
     ));
 
     if (!nameValid) {
-      setError("Укажите имя");
+      if (collectsRecipient) setRecipientError('name');
+      else setError("Укажите имя");
       return;
     }
     if (!emailValid) {
@@ -469,8 +498,16 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
     }
     const quote = delivery.quote;
     const point = delivery.point;
-    if (carrier && (!quote || !point || Date.parse(quote.expires_at) <= Date.now())) {
-      setError("Рассчитайте доставку СДЭК и выберите пункт выдачи");
+    if (carrier && (!quote || !carrierReady || Date.parse(quote.expires_at) <= Date.now())) {
+      setError(door ? "Рассчитайте доставку СДЭК" : "Рассчитайте доставку СДЭК и выберите пункт выдачи");
+      return;
+    }
+    if (collectsRecipient && !recipientPhoneSchema.safeParse(phone).success) {
+      setRecipientError('phone');
+      return;
+    }
+    if (door && !recipientAddressSchema.safeParse(recipientAddress).success) {
+      setRecipientError('address');
       return;
     }
     submittingOrder.current = true;
@@ -531,9 +568,14 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
       };
       
       if (fulfillmentMethod) orderPayload.fulfillment_method = fulfillmentMethod;
-      if (carrier && quote && point) {
+      if (carrier && quote) {
         orderPayload.shipping_quote_id = quote.quote_id;
-        orderPayload.pickup_point_code = point.code;
+        if (quote.delivery_mode) {
+          orderPayload.recipient_name = name.trim();
+          orderPayload.recipient_phone = phone.trim();
+        }
+        if (quote.delivery_mode === 'door') orderPayload.recipient_address = recipientAddress.trim();
+        else if (point) orderPayload.pickup_point_code = point.code;
       }
       if (needsAddress && shipping) {
         orderPayload.shipping = shipping;
@@ -821,7 +863,8 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           {fulfillmentMethod === 'pickup' && <p>{options.pickup}</p>}
         </div>}
         {cdek && !checkingProviders && <label><input type="radio" name="fulfillment" checked={carrier}
-          onChange={() => setDeliveryChoice('carrier')} /> СДЭК в пункт выдачи · тестовая доставка</label>}
+          onChange={() => setDeliveryChoice('carrier')} /> {deliveryMode === 'door'
+          ? 'СДЭК до двери · тестовая доставка' : 'СДЭК в пункт выдачи · тестовая доставка'}</label>}
         {carrier && cdek && !checkingProviders && <div className="checkout-carrier">
           <label htmlFor="cdek-city">Город доставки</label>
           <select id="cdek-city" value={carrierCity ?? ''} onChange={event => {
@@ -841,14 +884,16 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           </div>
           {delivery.notice && !unconfirmed && <p role="status">{delivery.notice}</p>}
           {delivery.quote && <>
-            <label htmlFor="cdek-point">Пункт выдачи</label>
-            <select id="cdek-point" value={delivery.point?.code ?? ''} onChange={event => delivery.setPickupCode(event.target.value)}>
-              <option value="">Выберите пункт выдачи</option>
-              {delivery.quote.points.map(point => <option key={point.code} value={point.code}>
-                {delivery.point?.code === point.code ? `ПВЗ ${point.code}` : point.address}
-              </option>)}
-            </select>
-            {delivery.point && <p className="checkout-pickup-address" aria-live="polite">{delivery.point.address}</p>}
+            {!door && <>
+              <label htmlFor="cdek-point">Пункт выдачи</label>
+              <select id="cdek-point" value={delivery.point?.code ?? ''} onChange={event => delivery.setPickupCode(event.target.value)}>
+                <option value="">Выберите пункт выдачи</option>
+                {delivery.quote.points.map(point => <option key={point.code} value={point.code}>
+                  {delivery.point?.code === point.code ? `ПВЗ ${point.code}` : point.address}
+                </option>)}
+              </select>
+              {delivery.point && <p className="checkout-pickup-address" aria-live="polite">{delivery.point.address}</p>}
+            </>}
             <p>Доставка СДЭК {formatSaleAmount(delivery.quote.fee, delivery.quote.currency)}</p>
             <p>Срок доставки — {formatShippingWindow(delivery.quote.min_days, delivery.quote.max_days)}</p>
           </>}
@@ -859,6 +904,8 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
         <p role="status">СДЭК больше недоступен. Выберите другой способ получения.</p>}
       {providerNotice === 'city' && !checkingProviders &&
         <p role="status">Доставка СДЭК в выбранный город больше недоступна. Выберите другой город или способ получения.</p>}
+      {providerNotice === 'mode' && !checkingProviders &&
+        <p role="status">Способ доставки СДЭК изменился. Рассчитайте доставку заново.</p>}
       {providerNotice === 'unavailable' && !checkingProviders &&
         <div>
           <p role="status">Не удалось обновить способы доставки и оплаты магазина.</p>
@@ -868,9 +915,14 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
         </div>}
       <section className="checkout-fields">
         <div>
-          <label htmlFor="checkout-name" style={{ display: 'block', fontWeight: 600 }}>Имя</label>
-          <input id="checkout-name" value={name} onChange={(e) => setName(e.target.value)} style={{ width: '100%', padding: 8, borderColor: submitted && name.trim().length < 2 ? '#b00' : undefined }} />
-          {submitted && name.trim().length < 2 && <div style={{ color: '#b00' }}>Укажите имя</div>}
+          <label htmlFor="checkout-name" style={{ display: 'block', fontWeight: 600 }}>{collectsRecipient ? 'ФИО получателя' : 'Имя'}</label>
+          <input id="checkout-name" value={name} autoComplete={collectsRecipient ? 'off' : undefined}
+            maxLength={collectsRecipient ? 255 : undefined}
+            onChange={event => {
+              setName(event.target.value);
+              clearRecipientError('name', event.target.value);
+            }}
+            style={{ width: '100%', padding: 8, borderColor: (collectsRecipient ? recipientError === 'name' : submitted && !nameValid) ? '#b00' : undefined }} />
         </div>
         <div>
           <label htmlFor="checkout-email" style={{ display: 'block', fontWeight: 600 }}>Email</label>
@@ -887,9 +939,24 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           {loggedIn && <div style={{ color: '#6b7280', fontSize: 12, marginTop: 4 }}>Email взят из профиля.</div>}
         </div>
         <div>
-          <label style={{ display: 'block', fontWeight: 600 }}>Телефон</label>
-          <input value={phone} onChange={(e) => setPhone(e.target.value)} style={{ width: '100%', padding: 8 }} />
+          <label htmlFor="checkout-phone" style={{ display: 'block', fontWeight: 600 }}>{collectsRecipient ? 'Телефон получателя' : 'Телефон'}</label>
+          <input id="checkout-phone" type="tel" value={phone} autoComplete={collectsRecipient ? 'off' : undefined}
+            placeholder={collectsRecipient ? '+79990000000' : undefined}
+            onChange={event => {
+              setPhone(event.target.value);
+              clearRecipientError('phone', event.target.value);
+            }}
+            style={{ width: '100%', padding: 8, borderColor: recipientError === 'phone' ? '#b00' : undefined }} />
         </div>
+        {door && <div style={{ gridColumn: '1 / -1' }}>
+          <label htmlFor="cdek-recipient-address" style={{ display: 'block', fontWeight: 600 }}>Адрес получателя</label>
+          <input id="cdek-recipient-address" value={recipientAddress} maxLength={255} autoComplete="off"
+            onChange={event => {
+              setRecipientAddress(event.target.value);
+              clearRecipientError('address', event.target.value);
+            }}
+            style={{ width: '100%', padding: 8, borderColor: recipientError === 'address' ? '#b00' : undefined }} />
+        </div>}
         {needsAddress && <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 12 }}>
           <label style={{ display: 'block', fontWeight: 600 }}>Адрес</label>
           {loggedIn ? (
@@ -1104,7 +1171,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           {unconfirmed
             ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
             : <button type="submit" disabled={loading || checkingProviders || Boolean(result) || !canAct || !termsReady ||
-                (carrier && !delivery.point) || (needsAddress && loggedIn && (showNewAddressForm || addressesLoading))}
+                (carrier && !carrierReady) || (needsAddress && loggedIn && (showNewAddressForm || addressesLoading))}
               style={{ padding: "8px 12px" }}>
               {loading ? "Отправка..." : "Создать заказ"}
             </button>}
@@ -1120,7 +1187,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
       {redirectToken && (
         <p style={{ marginTop: 4, color: "#6b7280" }}>Токен провайдера: {redirectToken}</p>
       )}
-      {error && <p role="alert" style={{ color: "#b00" }}>Ошибка: {error}</p>}
+      {visibleError && <p role="alert" style={{ color: "#b00" }}>Ошибка: {visibleError}</p>}
       {result && (
         <pre style={{ marginTop: 12, background: "#f7f7f7", padding: 12 }}>{JSON.stringify(result, null, 2)}</pre>
       )}

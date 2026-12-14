@@ -8,13 +8,14 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 
-VERSION = "0.1.40"
+VERSION = "0.1.41"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "lib/generated/core.d.ts"
 SELLER = "/seller/shops/{tenant_id}"
 SELLER_PROVIDERS = SELLER + "/checkout-providers"
 SELLER_PROVIDER = SELLER_PROVIDERS + "/{provider}"
+SELLER_SHIPMENT = SELLER + "/orders/shipment"
 RETRIES = SELLER + "/assistant/sync-retries"
 MARKETPLACE_CHANNELS = {"ozon", "ozon-sandbox", "wildberries", "wildberries-sandbox",
                         "yandex-market", "yandex-market-test"}
@@ -44,6 +45,10 @@ OPERATIONS = {
     SELLER_PROVIDER: ("get", "put"),
     SELLER_PROVIDER + "/check": ("post",),
     SELLER_PROVIDER + "/disable": ("post",),
+    SELLER_SHIPMENT: ("get", "post"),
+    SELLER_SHIPMENT + "/sync": ("post",),
+    SELLER_SHIPMENT + "/cancel": ("post",),
+    SELLER_SHIPMENT + "/label": ("get", "post"),
     SELLER + "/synchronizations/detail": ("get",),
     SELLER + "/assistant/report/sync": ("post",),
     SELLER + "/payment-discrepancies": ("get",),
@@ -182,16 +187,19 @@ def validate_operations(document):
         success = responses(operation, path, "200")["200"]
         constraints(success["headers"]["Cache-Control"]["schema"], f"{path} Cache-Control", enum=["no-store"])
 
-    def exact_fields(schema, label, *names):
+    def exact_fields(schema, label, *names, optional=()):
         fields, required = schema_fields(schema)
-        expect(set(fields) == required == set(names), f"{label} public fields changed")
+        expect(required == set(names) and set(fields) == required | set(optional), f"{label} public fields changed")
         constraints(internal(schema), label, additionalProperties=False)
         return fields
 
     public = exact_fields(response(providers_path), "Checkout providers", "payment", "shipping")
     constraints(public["payment"], "Checkout payment", nullable=True, enum=["yookassa-test", None])
-    carrier = exact_fields(public["shipping"]["items"], "Checkout carrier", "id", "cities")
+    carrier = exact_fields(public["shipping"]["items"], "Checkout carrier", "id", "cities",
+                           optional=("delivery_mode",))
     constraints(carrier["id"], "Checkout carrier id", enum=["cdek"])
+    delivery_modes = ["pickup_point", "door"]
+    constraints(carrier["delivery_mode"], "Checkout carrier delivery mode", type="string", enum=delivery_modes)
     city = exact_fields(carrier["cities"]["items"], "Checkout city", "code", "name")
     constraints(city["code"], "Checkout city code", type="integer", minimum=1)
     constraints(city["name"], "Checkout city name", type="string")
@@ -207,8 +215,10 @@ def validate_operations(document):
     constraints(item["offer_id"], "Quote offer", type="string", minLength=1, maxLength=64)
     constraints(item["qty"], "Quote quantity", type="number", multipleOf=1, minimum=1, maximum=100)
     quote = exact_fields(response(quote_path, "post"), "Quote response",
-                         "provider", "quote_id", "expires_at", "fee", "currency", "min_days", "max_days", "points")
+                         "provider", "quote_id", "expires_at", "fee", "currency", "min_days", "max_days", "points",
+                         optional=("delivery_mode",))
     constraints(quote["provider"], "Quote response provider", enum=["cdek"])
+    constraints(quote["delivery_mode"], "Quote delivery mode", type="string", enum=delivery_modes)
     constraints(quote["quote_id"], "Quote ID", type="string")
     constraints(quote["currency"], "Quote currency", enum=["RUB"])
     constraints(quote["fee"], "Quote fee", type="string", pattern=r"^[0-9]+\.[0-9]{2}$")
@@ -216,6 +226,7 @@ def validate_operations(document):
     for days in ("min_days", "max_days"):
         constraints(quote[days], f"Quote {days}", type="integer", minimum=0)
     point = exact_fields(quote["points"]["items"], "Quote pickup point", "code", "address")
+    expect(quote["points"].get("minItems", 0) == 0, "Door quotes must support an empty array of pickup points")
     constraints(point["code"], "Pickup code", type="string", minLength=1, maxLength=64)
     constraints(point["address"], "Pickup address", type="string", minLength=1, maxLength=512)
 
@@ -228,6 +239,10 @@ def validate_operations(document):
     constraints(order_fields["fulfillment_method"], "Order fulfillment", enum=["delivery", "pickup", "carrier"])
     constraints(order_fields["shipping_quote_id"], "Order quote ID", type="string", minLength=1)
     constraints(order_fields["pickup_point_code"], "Order pickup code", type="string", minLength=1, maxLength=64)
+    for field in ("recipient_name", "recipient_address"):
+        constraints(order_fields[field], f"Order {field}", type="string", minLength=1, maxLength=255, writeOnly=True)
+    constraints(order_fields["recipient_phone"], "Order recipient phone", type="string",
+                pattern=r"^\+[1-9][0-9]{7,14}$", writeOnly=True)
     seller_checkout = exact_fields(response(seller_providers_path), "Seller providers", "providers")
     provider = exact_fields(seller_checkout["providers"]["items"], "Seller provider", "id", "status")
     constraints(provider["id"], "Seller provider id", enum=["yookassa", "cdek"])
@@ -260,7 +275,12 @@ def validate_operations(document):
     constraints(fields["settings"], "Seller provider settings", nullable=True)
     settings_variants = fields["settings"]["anyOf"]
     expect(len(settings_variants) == 3, "Seller settings must describe both providers and null")
-    exact_fields(settings_variants[1], "CDEK public settings", "origin_city_code", "tariff_code", "cities", "packages")
+    cdek_settings = exact_fields(settings_variants[1], "CDEK public settings",
+                                 "origin_city_code", "tariff_code", "cities", "packages",
+                                 optional=("shipment_point", "origin_address"))
+    constraints(cdek_settings["tariff_code"], "CDEK tariff", type="integer", enum=[136, 137, 138, 139])
+    constraints(cdek_settings["shipment_point"], "CDEK origin point", type="string", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    constraints(cdek_settings["origin_address"], "CDEK origin address", type="string", minLength=1, maxLength=255)
     yookassa_fields, yookassa_required = schema_fields(settings_variants[0])
     expect(set(yookassa_fields) == {"shop_id", "receipt"} and yookassa_required == {"shop_id"},
            "YooKassa settings must leave return URL and credentials under server control")
@@ -297,6 +317,30 @@ def validate_operations(document):
     constraints(shipping["method"], "Seller shipping", enum=["delivery", "pickup", "carrier", None])
     constraints(shipping["provider"], "Seller shipping provider", enum=["cdek"])
     expect({"address", "fee", "pickup_point_code"} <= shipping.keys(), "Carrier detail fields are missing")
+    constraints(shipping["pickup_point_code"], "Seller pickup point for door", nullable=True)
+
+    label_path = SELLER_SHIPMENT + "/label"
+    for path in (SELLER_SHIPMENT, SELLER_SHIPMENT + "/sync", SELLER_SHIPMENT + "/cancel", label_path):
+        for method in OPERATIONS[path]:
+            operation = paths[path][method]
+            label = f"{method.upper()} {path}"
+            constraints(operation, label, security=[{"bearerAuth": []}])
+            constraints(parameters(path, method, "query")["order_id"], label, required=True)
+            responses(operation, label, "401", "403", "404", "422")
+            expect("requestBody" not in operation, f"{label} takes only the order selector")
+    for path, method in ((SELLER_SHIPMENT, "get"), (SELLER_SHIPMENT, "post"),
+                         (SELLER_SHIPMENT + "/sync", "post"), (SELLER_SHIPMENT + "/cancel", "post")):
+        shipment = exact_fields(response(path, method), "Shipment snapshot",
+                                "status", "cdek_number", "cancel_requested", "label_requested",
+                                optional=("refund_review_required",))
+        constraints(shipment["cdek_number"], "CDEK number", type="string", nullable=True)
+        constraints(shipment["refund_review_required"], "Shipment refund flag", type="boolean")
+    for method in ("get", "post"):
+        pending = responses(paths[label_path][method], label_path, "202")["202"]
+        constraints(pending["headers"]["Retry-After"]["schema"], "Label retry time", type="integer", minimum=1)
+    pdf = responses(paths[label_path]["get"], label_path, "200")["200"]
+    constraints(pdf["content"]["application/pdf"]["schema"], "Label PDF", type="string", format="binary")
+    constraints(pdf["headers"]["Cache-Control"]["schema"], "Label cache header", example="private, no-store")
 
     integrations = "/integrations/orders"
     operation = paths[integrations]["get"]
@@ -338,10 +382,14 @@ def validate_operations(document):
 
     batch = "/orders/statuses:batch"
     expect("post" not in paths[batch], f"{batch} must describe the implemented PATCH method")
+    responses(paths[batch]["patch"], f"PATCH {batch}", "200", "422")
     updates = json_schema(paths[batch]["patch"]["requestBody"])
     constraints(updates, f"PATCH {batch}", type="array")
     update_fields, update_required = schema_fields(updates["items"])
     expect({"id", "status"} <= update_required, f"PATCH {batch} requires id and status")
+    expect("expected_updated_at" not in update_required, "Order update must allow clients without an expected version")
+    constraints(update_fields["expected_updated_at"], "Order update expected version", type="string", format="date-time",
+                pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)$")
     for name in ("id", "status"):
         constraints(update_fields[name], f"PATCH {batch} {name}", type="string")
     result_fields, result_required = schema_fields(response(batch, "patch"))

@@ -26,6 +26,7 @@ let loseResponse = false
 let providersAvailable = true
 let providersHttp = 200
 let providerReads = 0
+let deliveryMode: 'pickup_point' | 'door' | undefined
 let profile: Profile = 'initial'
 let submissions: Submitted[] = []
 let quotes: { city_code: number; items: unknown }[] = []
@@ -48,7 +49,7 @@ const core = createServer(async (req, res) => {
     if (providersHttp !== 200) return json(providersHttp, { diagnostic: 'upstream provider details' })
     if (!providersAvailable) return json(404, {})
     if (profile === 'disabled') return json(200, { payment: null, shipping: [] })
-    return json(200, { payment: 'yookassa-test', shipping: [{ id: 'cdek', cities: [
+    return json(200, { payment: 'yookassa-test', shipping: [{ id: 'cdek', delivery_mode: deliveryMode, cities: [
       { code: 44, name: 'Москва' }, { code: 137, name: 'Санкт-Петербург' },
     ] }] })
   }
@@ -75,9 +76,10 @@ const core = createServer(async (req, res) => {
     const estimate = { profile, fee: profile === 'changed' ? '499.50' : '345.50',
       point: profile === 'changed' ? 'MSK2' : 'MSK1' }
     estimates.set(quoteId, estimate)
-    return json(200, { provider: 'cdek', quote_id: quoteId,
+    return json(200, { provider: 'cdek', quote_id: quoteId, delivery_mode: deliveryMode,
       expires_at: new Date(Date.now() + 60_000).toISOString(), fee: estimate.fee, currency: 'RUB',
-      min_days: 1, max_days: 2, points: [{ code: estimate.point, address: pointAddress }],
+      min_days: 1, max_days: 2,
+      points: deliveryMode === 'door' ? [] : [{ code: estimate.point, address: pointAddress }],
     })
   }
   if (req.url === '/api/v1/orders' && req.method === 'POST') {
@@ -87,10 +89,12 @@ const core = createServer(async (req, res) => {
     const previous = committed.get(data.id)
     if (previous && JSON.stringify(previous.submission) !== JSON.stringify(submission)) return json(409, {})
     if (!previous) {
-      if (orderHttp !== 201) return json(orderHttp, { detail: { code: 'shipping_quote_invalid' } })
+      if (orderHttp !== 201) return json(orderHttp, { detail: { code: 'shipping_quote_invalid',
+        input: data.recipient_address } })
       const estimate = estimates.get(data.shipping_quote_id)
       if (data.fulfillment_method === 'carrier' &&
-          (profile === 'disabled' || estimate?.profile !== profile || estimate.point !== data.pickup_point_code)) {
+          (profile === 'disabled' || estimate?.profile !== profile ||
+            (deliveryMode === 'door' ? 'pickup_point_code' in data : estimate.point !== data.pickup_point_code))) {
         return json(409, { detail: { code: 'shipping_quote_invalid' } })
       }
       const amount = (offer.price + Number(estimate?.fee ?? 0)).toFixed(2)
@@ -129,6 +133,7 @@ test.beforeEach(async ({ context, baseURL }) => {
   providersAvailable = true
   providersHttp = 200
   providerReads = 0
+  deliveryMode = undefined
   profile = 'initial'
   estimates.clear()
   committed.clear()
@@ -147,6 +152,136 @@ async function checkout(page: Page) {
   await page.getByRole('checkbox', { name: /Принимаю оферту/ }).check()
 }
 
+test('корьер СДЭК принимает данные получателя без ПВЗ и не отражает адрес в ошибке', async ({ page, request }, testInfo) => {
+  deliveryMode = 'door'
+  await page.setViewportSize({ width: 390, height: 900 })
+  await checkout(page)
+  await page.getByRole('radio', { name: /СДЭК до двери/ }).check()
+  await page.getByLabel('Город доставки').selectOption('44')
+  const [quoted] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith(quotePath)),
+    page.getByRole('button', { name: 'Рассчитать доставку' }).click(),
+  ])
+  expect(await quoted.json()).toMatchObject({ delivery_mode: 'door', points: [] })
+  expect(quoted.request().postDataJSON()).toEqual({ provider: 'cdek', city_code: 44, items: [{ offer_id: offer.offer_id, qty: 1 }] })
+  await expect(page.getByRole('combobox', { name: 'Пункт выдачи', exact: true })).toHaveCount(0)
+  await expect(page.getByPlaceholder('Строка адреса')).toHaveCount(0)
+  await expect(page.getByText(/Итого с доставкой 1\s596,00\s*₽/)).toBeVisible()
+  const submit = page.getByRole('button', { name: 'Создать заказ' })
+  await expect(submit).toBeEnabled()
+  const alert = page.locator('.checkout').getByRole('alert')
+  const recipient = page.getByLabel('ФИО получателя', { exact: true })
+  await recipient.fill('')
+  await submit.click()
+  await expect(alert).toContainText('Укажите ФИО получателя')
+  await recipient.fill('Синтетический получатель')
+  await expect(alert).toHaveCount(0)
+  await submit.click()
+  await expect(alert).toContainText('Укажите телефон получателя')
+  const phone = page.getByLabel('Телефон получателя', { exact: true })
+  await phone.fill('900')
+  await expect(alert).toContainText('Укажите телефон получателя')
+  await phone.fill('+79990000000')
+  await expect(alert).toHaveCount(0)
+  await submit.click()
+  await expect(alert).toContainText('Укажите адрес получателя')
+  expect(submissions).toHaveLength(0)
+  const address = 'Синтетический проспект, дом 5'
+  await page.getByLabel('Адрес получателя', { exact: true }).fill(address)
+  await expect(alert).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.screenshot({ fullPage: true, path: testInfo.outputPath('checkout-door-390.png') })
+  await submit.click()
+  await expect(page.getByText('К оплате 1596.00 RUB')).toBeVisible()
+  expect(submissions).toHaveLength(1)
+  expect(submissions[0].body).toMatchObject({ fulfillment_method: 'carrier', shipping_quote_id: 'test-quote-1',
+    recipient_name: 'Синтетический получатель', recipient_phone: '+79990000000', recipient_address: address })
+  for (const field of ['pickup_point_code', 'shipping', 'shipping_address_id']) expect(submissions[0].body).not.toHaveProperty(field)
+  expect(decodeURIComponent(page.url())).not.toContain(address)
+  const stored = await page.evaluate(() => JSON.stringify([Object.values(localStorage), Object.values(sessionStorage)]))
+  for (const value of ['Синтетический получатель', '+79990000000', address]) expect(stored).not.toContain(value)
+
+  orderHttp = 422
+  const rejected = await request.post('/api/orders', { data: { ...submissions[0].body, id: 'rejected-fixture',
+    sale_terms_acceptance: { tenantId: 'test-shop', version: 'test-terms' } } })
+  expect(rejected.status()).toBe(422)
+  expect(await rejected.json()).toEqual({ error: 'order_create_rejected' })
+})
+
+test('профиль ПВЗ с режимом передаёт получателя, но не домашний адрес', async ({ page }, testInfo) => {
+  deliveryMode = 'pickup_point'
+  await page.setViewportSize({ width: 1200, height: 900 })
+  await checkout(page)
+  await selectCarrier(page)
+  await choosePoint(page)
+  await expect(page.getByLabel('Адрес получателя', { exact: true })).toHaveCount(0)
+  const submit = page.getByRole('button', { name: 'Создать заказ' })
+  const alert = page.locator('.checkout').getByRole('alert')
+  await submit.click()
+  await expect(alert).toContainText('Укажите телефон получателя')
+  await page.getByRole('radio', { name: 'Самовывоз' }).check()
+  await expect(alert).toHaveCount(0)
+  expect(submissions).toHaveLength(0)
+  await selectCarrier(page)
+  await choosePoint(page)
+  await page.getByLabel('Телефон получателя', { exact: true }).fill('+79990000000')
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.screenshot({ fullPage: true, path: testInfo.outputPath('checkout-pickup-recipient-1200.png') })
+  await submit.click()
+  await expect(page.getByText('К оплате 1596.00 RUB')).toBeVisible()
+  expect(submissions[0].body).toMatchObject({ fulfillment_method: 'carrier', pickup_point_code: 'MSK1',
+    recipient_name: 'Синтетический покупатель', recipient_phone: '+79990000000' })
+  expect(submissions[0].body).not.toHaveProperty('recipient_address')
+})
+
+test('смена режима в открытой форме требует нового расчёта без отправки заказа', async ({ page }) => {
+  deliveryMode = 'pickup_point'
+  await checkout(page)
+  await selectCarrier(page)
+  await choosePoint(page)
+
+  deliveryMode = 'door'
+  await page.getByRole('button', { name: 'Пересчитать доставку' }).click()
+  await expect(page.getByText('Способ доставки СДЭК изменился. Рассчитайте доставку заново.')).toBeVisible()
+  await expect(page.getByRole('radio', { name: /СДЭК до двери/ })).toBeChecked()
+  await expect(page.getByRole('combobox', { name: 'Пункт выдачи', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Создать заказ' })).toBeDisabled()
+  expect(submissions).toHaveLength(0)
+  expect(quotes).toHaveLength(2)
+
+  await page.getByRole('button', { name: 'Рассчитать доставку' }).click()
+  await expect(page.getByRole('button', { name: 'Создать заказ' })).toBeEnabled()
+  expect(quotes).toHaveLength(3)
+})
+
+test('ручной повтор после потери ответа использует исходные данные получателя', async ({ page }) => {
+  deliveryMode = 'door'
+  await checkout(page)
+  await page.getByRole('radio', { name: /СДЭК до двери/ }).check()
+  await page.getByLabel('Город доставки').selectOption('44')
+  await page.getByRole('button', { name: 'Рассчитать доставку' }).click()
+  await expect(page.getByText(/Итого с доставкой/)).toBeVisible()
+  await page.getByLabel('ФИО получателя', { exact: true }).fill('Синтетический получатель')
+  await page.getByLabel('Телефон получателя', { exact: true }).fill('+79990000000')
+  await page.getByLabel('Адрес получателя', { exact: true }).fill('Условная улица, дом 1')
+  loseResponse = true
+  await page.getByRole('button', { name: 'Создать заказ' }).click()
+  await expect(page.locator('.checkout').getByRole('alert')).toContainText('Ответ о создании заказа не получен')
+  expect(submissions).toHaveLength(1)
+  await page.getByLabel('Адрес получателя', { exact: true }).fill('Изменённый адрес')
+  await expect(page.locator('.checkout').getByRole('alert')).toContainText('Ответ о создании заказа не получен')
+  await page.getByRole('button', { name: 'Проверить отправку заказа' }).click()
+  await expect(page.getByText('К оплате 1596.00 RUB')).toBeVisible()
+  expect(submissions).toHaveLength(2)
+  expect(submissions[1]).toEqual(submissions[0])
+  expect(submissions[1].body).toHaveProperty('recipient_address', 'Условная улица, дом 1')
+  expect(committed.size).toBe(1)
+  const stored = await page.evaluate(() => JSON.stringify([Object.values(localStorage), Object.values(sessionStorage)]))
+  for (const value of ['Синтетический получатель', '+79990000000', 'Условная улица, дом 1', 'Изменённый адрес']) {
+    expect(stored + decodeURIComponent(page.url())).not.toContain(value)
+  }
+})
 async function selectCarrier(page: Page) {
   await page.getByRole('radio', { name: /СДЭК в пункт выдачи/ }).check()
   await page.getByLabel('Город доставки').selectOption('44')
@@ -206,7 +341,7 @@ for (const width of [320, 390, 1200]) {
       fulfillment_method: 'carrier', shipping_quote_id: 'test-quote-1', pickup_point_code: 'MSK1',
       items: [{ offer_id: offer.offer_id, qty: 1 }], sale_terms_acceptance: { version: 'test-terms' },
     })
-    for (const field of ['shipping', 'shipping_address_id', 'total', 'fee'])
+    for (const field of ['shipping', 'shipping_address_id', 'total', 'fee', 'recipient_name', 'recipient_phone', 'recipient_address'])
       expect(submissions[0].body).not.toHaveProperty(field)
     expect(quotes).toEqual([{ provider: 'cdek', city_code: 44, items: [{ offer_id: offer.offer_id, qty: 1 }] }])
     expect(paid).toBe(0)

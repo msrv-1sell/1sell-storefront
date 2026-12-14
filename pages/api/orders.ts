@@ -9,6 +9,8 @@ export default withStore(async (req, res, store) => {
   const url = new URL("orders", coreBase); // preserve base path (/api/v1/)
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
   if (store.hostname && req.headers.authorization) headers.authorization = req.headers.authorization;
+  const containsRecipientData = req.method === "POST" && req.body &&
+    ["recipient_name", "recipient_phone", "recipient_address"].some(field => Object.prototype.hasOwnProperty.call(req.body, field));
   let body = req.body;
   if (req.method === "POST") {
     const { sale_terms_acceptance: acceptance, ...order } = req.body || {};
@@ -40,6 +42,9 @@ export default withStore(async (req, res, store) => {
       headers,
       body: req.method === "POST" ? JSON.stringify(body || {}) : undefined,
     });
+    if (containsRecipientData && !upstream.ok) {
+      return res.status(upstream.status).json({ error: "order_create_rejected" });
+    }
     const text = await upstream.text();
     res.status(upstream.status);
     res.setHeader("content-type", upstream.headers.get("content-type") || "application/json");
@@ -60,6 +65,7 @@ export default withStore(async (req, res, store) => {
     if (watermark) res.setHeader("x-next-updated-since", watermark);
     res.send(text);
   } catch (e: any) {
+    if (containsRecipientData) return res.status(502).json({ error: "order_create_unavailable" });
     res.status(502).json({ error: "Bad Gateway", message: String(e?.message || e) });
   }
 })

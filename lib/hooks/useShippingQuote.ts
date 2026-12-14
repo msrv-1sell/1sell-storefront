@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CartItem } from '../cart'
-import { shippingQuoteError, shippingQuoteSchema, type ShippingQuote } from '../checkout-providers'
+import { shippingQuoteError, shippingQuoteSchema, type CarrierDeliveryMode, type ShippingQuote } from '../checkout-providers'
 
 type QuoteState = {
   context: string
   quote: ShippingQuote
 }
 
-export function useShippingQuote(cityCode: number | null, cartItems: CartItem[]) {
+export function useShippingQuote(cityCode: number | null, cartItems: CartItem[], mode: CarrierDeliveryMode) {
   const items = cartItems.map(item => ({ offer_id: item.productId, qty: item.qty }))
     .sort((a, b) => a.offer_id.localeCompare(b.offer_id))
-  const context = JSON.stringify([cityCode, items])
+  const context = JSON.stringify([mode, cityCode, items])
   const active = useRef<AbortController | null>(null)
   const [calculation, setCalculation] = useState<QuoteState>()
   const [pickupCode, setPickupCode] = useState('')
@@ -71,6 +71,10 @@ export function useShippingQuote(cityCode: number | null, cartItems: CartItem[])
       }
       const quote = shippingQuoteSchema.parse(await response.json())
       if (active.current !== controller) return
+      if ((quote.delivery_mode ?? 'pickup_point') !== mode) {
+        setNotice({ context, text: shippingQuoteError(409) })
+        return 409
+      }
       if (Date.parse(quote.expires_at) <= Date.now()) {
         setNotice({ context, text: 'Срок расчёта истёк. Рассчитайте доставку заново.' })
       } else {

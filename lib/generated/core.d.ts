@@ -31,7 +31,7 @@ export interface paths {
     get: operations["listOrders"];
     /**
      * Создать заказ
-     * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ, в том числе после истечения принятой котировки СДЭК. Для carrier передаются shipping_quote_id и pickup_point_code; Core сверяет позиции, количество, условия магазина и пункт, рассчитывает итог по актуальным ценам и подписанной стоимости доставки.
+     * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ, в том числе после истечения принятой котировки СДЭК. Для carrier передайте shipping_quote_id. Если котировка содержит delivery_mode, дополнительно передайте recipient_name и recipient_phone. Для door нужен recipient_address, для pickup_point или старой котировки без режима нужен pickup_point_code. Core сверяет позиции, количество, условия магазина и пункт, рассчитывает итог по актуальным ценам и подписанной стоимости доставки.
      */
     post: operations["createOrder"];
   };
@@ -49,7 +49,7 @@ export interface paths {
   };
   "/checkout/shipping/quote": {
     /**
-     * Рассчитать тестовую доставку СДЭК до пункта выдачи
+     * Рассчитать тестовую доставку СДЭК в ПВЗ или до двери
      * @description Пункт выдачи, стоимость в RUB и срок относятся к этому магазину, составу заказа и текущей оферте. При истечении срока запросите новую котировку.
      */
     post: operations["quoteCheckoutShipping"];
@@ -94,7 +94,7 @@ export interface paths {
   "/orders/statuses:batch": {
     /**
      * Обновить статусы заказов
-     * @description Для отсутствующих заказов Core возвращает ошибки по индексам позиций.
+     * @description Для отсутствующего или недоступного заказа строка получает not_found. При несовпадении expected_updated_at строка получает version_conflict без записи. Повтор текущего статуса успешен даже со старой версией и сохраняет updated_at. Остальные строки обрабатываются независимо в порядке запроса. Без expected_updated_at проверка версии пропускается.
      */
     patch: operations["batchOrderStatuses"];
   };
@@ -502,6 +502,76 @@ export interface paths {
       };
     };
   };
+  "/seller/shops/{tenant_id}/orders/shipment": {
+    /**
+     * Прочитать последнее сохранённое состояние отправления
+     * @description Требуется orders.read. Обращения к перевозчику нет.
+     */
+    get: operations["getSellerShipment"];
+    /**
+     * Зарезервировать и создать одно отправление оплаченного заказа
+     * @description Требуется orders.write. Повтор возвращает текущий результат. Если результат неизвестен, запросите сверку.
+     */
+    post: operations["createSellerShipment"];
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+  };
+  "/seller/shops/{tenant_id}/orders/shipment/sync": {
+    /**
+     * Сверить отправление с перевозчиком без повторного создания
+     * @description Требуется orders.write.
+     */
+    post: operations["syncSellerShipment"];
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+  };
+  "/seller/shops/{tenant_id}/orders/shipment/cancel": {
+    /**
+     * Запросить отмену отправления
+     * @description Требуется orders.write. Подтверждение отмены проверяется сверкой.
+     */
+    post: operations["cancelSellerShipment"];
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+  };
+  "/seller/shops/{tenant_id}/orders/shipment/label": {
+    /**
+     * Получить готовую этикетку
+     * @description Требуется orders.write. Файл содержит данные получателя. Не сохранять в кэш и журналы.
+     */
+    get: operations["getSellerShipmentLabel"];
+    /**
+     * Заказать печать этикетки
+     * @description Требуется orders.write. Повтор не создаёт второе задание.
+     */
+    post: operations["requestSellerShipmentLabel"];
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+  };
   "/seller/shops/{tenant_id}/orders/detail": {
     /**
      * Получить сведения о заказе в кабинете продавца
@@ -584,6 +654,11 @@ export interface components {
       status: string;
       /** @description Зарезервировано для совместимости */
       tracking?: string | null;
+      /**
+       * Format: date-time
+       * @description Ожидаемая версия заказа из поля updated_at ленты интеграции. Передавать в UTC без округления, до шести цифр дробной части секунды. При указании версии статус должен содержать от 1 до 32 печатных символов и хотя бы один непробельный символ.
+       */
+      expected_updated_at?: string;
     };
     /** @enum {string} */
     MarketplaceChannel: "ozon" | "ozon-sandbox" | "wildberries" | "wildberries-sandbox" | "yandex-market" | "yandex-market-test";
@@ -743,14 +818,19 @@ export interface components {
     CheckoutProviders: {
       /** @enum {string|null} */
       payment: "yookassa-test" | null;
-      shipping: {
+      shipping: ({
           /** @enum {string} */
           id: "cdek";
+          /**
+           * @description При отсутствии поля выбирается ПВЗ без передачи новых данных получателя.
+           * @enum {string}
+           */
+          delivery_mode?: "pickup_point" | "door";
           cities: {
               code: number;
               name: string;
             }[];
-        }[];
+        })[];
     };
     CheckoutShippingRequest: {
       /** @enum {string} */
@@ -764,6 +844,11 @@ export interface components {
     CheckoutShippingQuote: {
       /** @enum {string} */
       provider: "cdek";
+      /**
+       * @description При отсутствии поля выбирается ПВЗ без передачи новых данных получателя.
+       * @enum {string}
+       */
+      delivery_mode?: "pickup_point" | "door";
       /** @description Непрозрачная котировка Core. */
       quote_id: string;
       /** Format: date-time */
@@ -824,7 +909,11 @@ export interface components {
     SellerCdekProviderSettings: {
       origin_city_code: number;
       /** @enum {integer} */
-      tariff_code: 136 | 138;
+      tariff_code: 136 | 137 | 138 | 139;
+      /** @description Пункт отправления для 136 и 137. Без него тариф 136 доступен только для расчёта. */
+      shipment_point?: string;
+      /** @description Адрес отправления для 138 и 139. Без него тариф 138 доступен только для расчёта. */
+      origin_address?: string;
       cities: {
           code: number;
           name: string;
@@ -880,8 +969,12 @@ export interface components {
       fulfillment_method?: "delivery" | "pickup" | "carrier";
       /** @description Обязателен для carrier. */
       shipping_quote_id?: string;
-      /** @description Обязателен для carrier. */
+      /** @description Обязателен для ПВЗ. Для door не передавать. */
       pickup_point_code?: string;
+      recipient_name?: string;
+      recipient_phone?: string;
+      /** @description Только для door. */
+      recipient_address?: string;
       shipping_address_id?: number;
       shipping?: {
         address: {
@@ -1051,6 +1144,15 @@ export interface components {
           resolved_at: string | null;
         })[];
     };
+    SellerShipment: {
+      /** @description UNKNOWN требует сверки. PENDING и CANCEL_PENDING ожидают подтверждения. Остальные значения соответствуют проверенным статусам СДЭК. */
+      status: string;
+      cdek_number: string | null;
+      cancel_requested: boolean;
+      label_requested: boolean;
+      /** @description По заказу начат или выполнен возврат. Проверьте незавершённое отправление. Автоматической отмены нет. */
+      refund_review_required?: boolean;
+    };
     SellerOrderDetail: {
       id: string;
       status: string;
@@ -1075,7 +1177,7 @@ export interface components {
         fee: string | null;
         /** @enum {string} */
         provider?: "cdek";
-        pickup_point_code?: string;
+        pickup_point_code?: string | null;
       }) | null;
       items: ({
           offer_id: string;
@@ -1987,7 +2089,7 @@ export interface operations {
   };
   /**
    * Создать заказ
-   * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ, в том числе после истечения принятой котировки СДЭК. Для carrier передаются shipping_quote_id и pickup_point_code; Core сверяет позиции, количество, условия магазина и пункт, рассчитывает итог по актуальным ценам и подписанной стоимости доставки.
+   * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ, в том числе после истечения принятой котировки СДЭК. Для carrier передайте shipping_quote_id. Если котировка содержит delivery_mode, дополнительно передайте recipient_name и recipient_phone. Для door нужен recipient_address, для pickup_point или старой котировки без режима нужен pickup_point_code. Core сверяет позиции, количество, условия магазина и пункт, рассчитывает итог по актуальным ценам и подписанной стоимости доставки.
    */
   createOrder: {
     parameters: {
@@ -2096,7 +2198,7 @@ export interface operations {
     };
   };
   /**
-   * Рассчитать тестовую доставку СДЭК до пункта выдачи
+   * Рассчитать тестовую доставку СДЭК в ПВЗ или до двери
    * @description Пункт выдачи, стоимость в RUB и срок относятся к этому магазину, составу заказа и текущей оферте. При истечении срока запросите новую котировку.
    */
   quoteCheckoutShipping: {
@@ -2106,7 +2208,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Краткосрочная подписанная котировка с доступными пунктами выдачи. */
+      /** @description Краткосрочная подписанная котировка. В режиме door список points пуст. */
       200: {
         headers: {
           "Cache-Control"?: "no-store";
@@ -2356,7 +2458,7 @@ export interface operations {
   };
   /**
    * Обновить статусы заказов
-   * @description Для отсутствующих заказов Core возвращает ошибки по индексам позиций.
+   * @description Для отсутствующего или недоступного заказа строка получает not_found. При несовпадении expected_updated_at строка получает version_conflict без записи. Повтор текущего статуса успешен даже со старой версией и сохраняет updated_at. Остальные строки обрабатываются независимо в порядке запроса. Без expected_updated_at проверка версии пропускается.
    */
   batchOrderStatuses: {
     parameters: {
@@ -2387,6 +2489,10 @@ export interface operations {
               })[]) | null;
           };
         };
+      };
+      /** @description Некорректный формат версии или статуса. Весь пакет отклонён до записи. */
+      422: {
+        content: never;
       };
     };
   };
@@ -4475,6 +4581,307 @@ export interface operations {
         content: never;
       };
       /** @description Защищённое хранилище недоступно. */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Прочитать последнее сохранённое состояние отправления
+   * @description Требуется orders.read. Обращения к перевозчику нет.
+   */
+  getSellerShipment: {
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description Состояние отправления */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerShipment"];
+        };
+      };
+      /** @description Требуется вход продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на действие в этом магазине */
+      403: {
+        content: never;
+      };
+      /** @description Отправление или магазин не найдены */
+      404: {
+        content: never;
+      };
+      /** @description Недопустимый параметр */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Зарезервировать и создать одно отправление оплаченного заказа
+   * @description Требуется orders.write. Повтор возвращает текущий результат. Если результат неизвестен, запросите сверку.
+   */
+  createSellerShipment: {
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description Состояние отправления */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerShipment"];
+        };
+      };
+      /** @description Требуется вход продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на действие в этом магазине */
+      403: {
+        content: never;
+      };
+      /** @description Отправление или магазин не найдены */
+      404: {
+        content: never;
+      };
+      /** @description Действие невозможно для текущего состояния заказа или отправления */
+      409: {
+        content: never;
+      };
+      /** @description Недопустимый параметр */
+      422: {
+        content: never;
+      };
+      /** @description Не удалось сверить ответ провайдера */
+      502: {
+        content: never;
+      };
+      /** @description Исторический профиль или провайдер недоступен */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Сверить отправление с перевозчиком без повторного создания
+   * @description Требуется orders.write.
+   */
+  syncSellerShipment: {
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description Состояние отправления */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerShipment"];
+        };
+      };
+      /** @description Требуется вход продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на действие в этом магазине */
+      403: {
+        content: never;
+      };
+      /** @description Отправление или магазин не найдены */
+      404: {
+        content: never;
+      };
+      /** @description Действие невозможно для текущего состояния заказа или отправления */
+      409: {
+        content: never;
+      };
+      /** @description Недопустимый параметр */
+      422: {
+        content: never;
+      };
+      /** @description Не удалось сверить ответ провайдера */
+      502: {
+        content: never;
+      };
+      /** @description Исторический профиль или провайдер недоступен */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Запросить отмену отправления
+   * @description Требуется orders.write. Подтверждение отмены проверяется сверкой.
+   */
+  cancelSellerShipment: {
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description Состояние отправления */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SellerShipment"];
+        };
+      };
+      /** @description Требуется вход продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на действие в этом магазине */
+      403: {
+        content: never;
+      };
+      /** @description Отправление или магазин не найдены */
+      404: {
+        content: never;
+      };
+      /** @description Действие невозможно для текущего состояния заказа или отправления */
+      409: {
+        content: never;
+      };
+      /** @description Недопустимый параметр */
+      422: {
+        content: never;
+      };
+      /** @description Не удалось сверить ответ провайдера */
+      502: {
+        content: never;
+      };
+      /** @description Исторический профиль или провайдер недоступен */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить готовую этикетку
+   * @description Требуется orders.write. Файл содержит данные получателя. Не сохранять в кэш и журналы.
+   */
+  getSellerShipmentLabel: {
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description PDF с этикеткой для одного отправления */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          "Content-Disposition"?: string;
+          "X-Content-Type-Options"?: string;
+        };
+        content: {
+          "application/pdf": string;
+        };
+      };
+      /** @description Этикетка формируется. Повторите GET через указанное число секунд. */
+      202: {
+        headers: {
+          "Retry-After"?: number;
+        };
+        content: never;
+      };
+      /** @description Требуется вход продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на действие в этом магазине */
+      403: {
+        content: never;
+      };
+      /** @description Отправление или магазин не найдены */
+      404: {
+        content: never;
+      };
+      /** @description Действие невозможно для текущего состояния заказа или отправления */
+      409: {
+        content: never;
+      };
+      /** @description Недопустимый параметр */
+      422: {
+        content: never;
+      };
+      /** @description Не удалось сверить ответ провайдера */
+      502: {
+        content: never;
+      };
+      /** @description Исторический профиль или провайдер недоступен */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Заказать печать этикетки
+   * @description Требуется orders.write. Повтор не создаёт второе задание.
+   */
+  requestSellerShipmentLabel: {
+    parameters: {
+      query: {
+        order_id: string;
+      };
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description Задание принято, запросите результат методом GET. */
+      202: {
+        headers: {
+          "Retry-After"?: number;
+        };
+        content: never;
+      };
+      /** @description Требуется вход продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права на действие в этом магазине */
+      403: {
+        content: never;
+      };
+      /** @description Отправление или магазин не найдены */
+      404: {
+        content: never;
+      };
+      /** @description Действие невозможно для текущего состояния заказа или отправления */
+      409: {
+        content: never;
+      };
+      /** @description Недопустимый параметр */
+      422: {
+        content: never;
+      };
+      /** @description Не удалось сверить ответ провайдера */
+      502: {
+        content: never;
+      };
+      /** @description Исторический профиль или провайдер недоступен */
       503: {
         content: never;
       };

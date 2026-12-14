@@ -5,12 +5,14 @@ const nonemptyText = (max?: number) => {
   return text.refine(value => Boolean(value.trim()))
 }
 const cityCode = z.number().int().positive()
+const deliveryMode = z.enum(['pickup_point', 'door'])
 
 export const checkoutProvidersSchema = z.object({
   payment: z.literal('yookassa-test').nullable(),
   shipping: z.array(z.object({
     id: z.literal('cdek'),
     cities: z.array(z.object({ code: cityCode, name: nonemptyText() })),
+    delivery_mode: deliveryMode.optional(),
   })),
 })
 
@@ -23,17 +25,24 @@ export const shippingQuoteRequestSchema = z.strictObject({
 
 export const shippingQuoteSchema = z.object({
   provider: z.literal('cdek'),
+  delivery_mode: deliveryMode.optional(),
   quote_id: nonemptyText(),
   expires_at: z.string().datetime({ offset: true }).refine(value => /(?:Z|\+00:00)$/.test(value)),
   fee: z.string().regex(/^\d+\.\d{2}$/),
   currency: z.literal('RUB'),
   min_days: z.number().int().nonnegative(),
   max_days: z.number().int().nonnegative(),
-  points: z.array(z.object({ code: nonemptyText(64), address: nonemptyText(512) })).min(1),
+  points: z.array(z.object({ code: nonemptyText(64), address: nonemptyText(512) })),
 }).refine(data => data.min_days <= data.max_days)
+  .refine(data => data.delivery_mode === 'door' ? data.points.length === 0 : data.points.length > 0)
 
 export type CheckoutProviders = z.infer<typeof checkoutProvidersSchema>
 export type ShippingQuote = z.infer<typeof shippingQuoteSchema>
+export type CarrierDeliveryMode = z.infer<typeof deliveryMode>
+
+export const recipientNameSchema = z.string().trim().min(1).max(255)
+export const recipientPhoneSchema = z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/)
+export const recipientAddressSchema = z.string().trim().min(1).max(255)
 
 export const emptyCheckoutProviders: CheckoutProviders = { payment: null, shipping: [] }
 
