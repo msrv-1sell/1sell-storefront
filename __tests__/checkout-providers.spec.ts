@@ -57,7 +57,7 @@ it('reads the host profile and projects public fields', async () => {
   expect(checkoutProvidersSchema.parse(upstream)).toEqual(publiclyVisible)
   expect(await storeCheckoutProviders(store)).toEqual(publiclyVisible)
   expect(store.fetchCore).toHaveBeenCalledWith('http://core.test/api/v1/checkout/providers', {
-    headers: { accept: 'application/json' }, cache: 'no-store', redirect: 'error',
+    headers: { accept: 'application/json' }, cache: 'no-store', redirect: 'error', signal: expect.any(AbortSignal),
   })
   store.fetchCore.mockResolvedValue({ ok: false, status: 404 })
   expect(await storeCheckoutProviders(store)).toEqual({ payment: null, shipping: [] })

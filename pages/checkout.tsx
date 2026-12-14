@@ -3,7 +3,7 @@ import type { components } from "../lib/generated/core";
 import { SaleTermsConsent, SellerTerms } from "../components/SaleTerms";
 import { formatSaleAmount, SaleTermsState } from "../lib/sale-terms";
 import { storeSaleTerms } from "../lib/server/sale-terms";
-import { emptyCheckoutProviders, formatShippingWindow, shippingQuoteError, type CheckoutProviders } from "../lib/checkout-providers";
+import { checkoutProvidersSchema, emptyCheckoutProviders, formatShippingWindow, shippingQuoteError, type CheckoutProviders } from "../lib/checkout-providers";
 import { storeCheckoutProviders } from "../lib/server/checkout-providers";
 import { useShippingQuote } from "../lib/hooks/useShippingQuote";
 import { createStoreApi } from "../lib/server/store-api";
@@ -107,9 +107,14 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
   const [manualAddress, setManualAddress] = useState(false);
   const [deliveryChoice, setDeliveryChoice] = useState<Fulfillment>();
   const [carrierCity, setCarrierCity] = useState<number | null>(null);
+  const [refreshedProviders, setRefreshedProviders] = useState<CheckoutProviders>();
+  const [checkingProviders, setCheckingProviders] = useState(false);
+  const [providerNotice, setProviderNotice] = useState<'disabled' | 'city' | 'unavailable'>();
+  const providerRequest = useRef<AbortController | null>(null);
+  const currentProviders = refreshedProviders ?? providers;
   const terms = saleTerms?.terms;
   const options = saas ? terms?.shipping : undefined;
-  const cdek = saas ? providers.shipping.find(provider => provider.id === 'cdek' && provider.cities.length > 0) : undefined;
+  const cdek = saas ? currentProviders.shipping.find(provider => provider.id === 'cdek' && provider.cities.length > 0) : undefined;
   const fallback = options && (options.delivery ? 'delivery' : 'pickup');
   const fulfillmentMethod = deliveryChoice === 'carrier' && cdek
     ? 'carrier'
@@ -124,6 +129,10 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
   const router = useRouter();
   const { cart, clear, isLoading: cartLoading } = useCart();
   const delivery = useShippingQuote(carrier ? carrierCity : null, cart.items);
+  useEffect(() => () => {
+    providerRequest.current?.abort();
+    providerRequest.current = null;
+  }, []);
   const orderAttempt = useRef<string | null>(null);
   const submittingOrder = useRef(false);
   const [unconfirmed, setUnconfirmed] = useState<CheckoutSubmission>();
@@ -348,10 +357,50 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
     }
   }
 
-  function handleSubmissionFailure(error: unknown, sent?: CheckoutSubmission) {
+  async function refreshCheckoutProviders() {
+    if (!saas || providerRequest.current) return;
+    const request = new AbortController();
+    providerRequest.current = request;
+    setCheckingProviders(true);
+    setProviderNotice(undefined);
+    let updated: CheckoutProviders | undefined;
+    const timeout = setTimeout(() => request.abort(), 5_000);
+    try {
+      const response = await fetch('/api/checkout/providers', { cache: 'no-store', signal: request.signal });
+      if (response.ok) updated = checkoutProvidersSchema.parse(await response.json());
+    } catch {
+      // Hide external options until their availability can be confirmed.
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (providerRequest.current !== request) return;
+    providerRequest.current = null;
+    setCheckingProviders(false);
+    setRefreshedProviders(updated ?? emptyCheckoutProviders);
+
+    const carrier = updated?.shipping.find(provider => provider.id === 'cdek' && provider.cities.length > 0);
+    if (!carrier) {
+      delivery.cancel();
+      setDeliveryChoice(choice => choice === 'carrier' ? undefined : choice);
+      setCarrierCity(null);
+      setProviderNotice(updated ? 'disabled' : 'unavailable');
+    } else if (carrierCity !== null && !carrier.cities.some(city => city.code === carrierCity)) {
+      delivery.cancel();
+      setCarrierCity(null);
+      setProviderNotice('city');
+    }
+  }
+
+  async function calculateDelivery() {
+    const status = await delivery.calculate();
+    if (status === 409 || status === 422) await refreshCheckoutProviders();
+  }
+
+  async function handleSubmissionFailure(error: unknown, sent?: CheckoutSubmission) {
     if (sent && error instanceof ApiResponseError && [409, 422].includes(error.status)) {
       setUnconfirmed(undefined);
       delivery.invalidate(shippingQuoteError(error.status));
+      await refreshCheckoutProviders();
     } else if (sent) {
       // Core can replay the committed order with this exact payload even after the quote expires.
       setUnconfirmed(sent);
@@ -373,8 +422,8 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
     try {
       await completeOrder(unconfirmed);
     } catch (error) {
+      await handleSubmissionFailure(error, unconfirmed);
       submittingOrder.current = false;
-      handleSubmissionFailure(error, unconfirmed);
     } finally {
       setLoading(false);
     }
@@ -382,7 +431,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (submittingOrder.current || unconfirmed) return;
+    if (submittingOrder.current || unconfirmed || providerRequest.current) return;
     setError(null);
     setResult(null);
     if (!termsReady) {
@@ -516,7 +565,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
       await completeOrder(attempt);
       orderCreated = true;
     } catch (error) {
-      handleSubmissionFailure(error, sentCarrierOrder);
+      await handleSubmissionFailure(error, sentCarrierOrder);
     } finally {
       if (!orderCreated) submittingOrder.current = false;
       setLoading(false);
@@ -757,7 +806,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           </ul>
         </div>
       )}
-      {(options || cdek) && <fieldset className="checkout-fulfillment" disabled={loading || !!unconfirmed}>
+      {(options || cdek) && <fieldset className="checkout-fulfillment" disabled={loading || !!unconfirmed || checkingProviders}>
         <legend>Способ получения</legend>
         {(!options || options.delivery) && <div>
           <label><input type="radio" name="fulfillment" checked={needsAddress}
@@ -771,9 +820,9 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
             onChange={() => { delivery.cancel(); setDeliveryChoice('pickup'); }} /> Самовывоз</label>
           {fulfillmentMethod === 'pickup' && <p>{options.pickup}</p>}
         </div>}
-        {cdek && <label><input type="radio" name="fulfillment" checked={carrier}
+        {cdek && !checkingProviders && <label><input type="radio" name="fulfillment" checked={carrier}
           onChange={() => setDeliveryChoice('carrier')} /> СДЭК в пункт выдачи · тестовая доставка</label>}
-        {carrier && cdek && <div className="checkout-carrier">
+        {carrier && cdek && !checkingProviders && <div className="checkout-carrier">
           <label htmlFor="cdek-city">Город доставки</label>
           <select id="cdek-city" value={carrierCity ?? ''} onChange={event => {
             delivery.cancel();
@@ -784,7 +833,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           </select>
           <div className="checkout-carrier-actions">
             <button type="button" disabled={!canAct || carrierCity === null || delivery.busy}
-              onClick={() => void delivery.calculate()}>
+              onClick={() => void calculateDelivery()}>
               {delivery.busy ? 'Рассчитываем доставку…' : delivery.quote ? 'Пересчитать доставку' : 'Рассчитать доставку'}
             </button>
             {(delivery.busy || delivery.quote) &&
@@ -805,6 +854,18 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           </>}
         </div>}
       </fieldset>}
+      {checkingProviders && <p role="status">Обновляем способы доставки и оплаты…</p>}
+      {providerNotice === 'disabled' && !checkingProviders &&
+        <p role="status">СДЭК больше недоступен. Выберите другой способ получения.</p>}
+      {providerNotice === 'city' && !checkingProviders &&
+        <p role="status">Доставка СДЭК в выбранный город больше недоступна. Выберите другой город или способ получения.</p>}
+      {providerNotice === 'unavailable' && !checkingProviders &&
+        <div>
+          <p role="status">Не удалось обновить способы доставки и оплаты магазина.</p>
+          <button type="button" disabled={loading || !!unconfirmed} onClick={() => void refreshCheckoutProviders()}>
+            Обновить способы доставки и оплаты
+          </button>
+        </div>}
       <section className="checkout-fields">
         <div>
           <label htmlFor="checkout-name" style={{ display: 'block', fontWeight: 600 }}>Имя</label>
@@ -1014,7 +1075,8 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
             (Math.round(cart.total * 100) + Number(delivery.quote.fee.replace('.', ''))) / 100,
             delivery.quote.currency,
           )}</p>}
-        {saas && providers.payment === 'yookassa-test' && <p>Оплата через ЮKassa в тестовом режиме.</p>}
+        {saas && !checkingProviders && currentProviders.payment === 'yookassa-test' &&
+          <p>Оплата через ЮKassa в тестовом режиме.</p>}
         {fulfillmentMethod === 'delivery' && options?.delivery && cart.total != null && Number(options.delivery.fee) > 0 &&
           <p>Итого с доставкой {formatSaleAmount(cart.total + Number(options.delivery.fee))}</p>}
         {terms && <>
@@ -1041,7 +1103,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           </>}
           {unconfirmed
             ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
-            : <button type="submit" disabled={loading || Boolean(result) || !canAct || !termsReady ||
+            : <button type="submit" disabled={loading || checkingProviders || Boolean(result) || !canAct || !termsReady ||
                 (carrier && !delivery.point) || (needsAddress && loggedIn && (showNewAddressForm || addressesLoading))}
               style={{ padding: "8px 12px" }}>
               {loading ? "Отправка..." : "Создать заказ"}

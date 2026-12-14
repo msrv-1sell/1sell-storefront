@@ -8,11 +8,13 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 
-VERSION = "0.1.39"
+VERSION = "0.1.40"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "lib/generated/core.d.ts"
 SELLER = "/seller/shops/{tenant_id}"
+SELLER_PROVIDERS = SELLER + "/checkout-providers"
+SELLER_PROVIDER = SELLER_PROVIDERS + "/{provider}"
 RETRIES = SELLER + "/assistant/sync-retries"
 MARKETPLACE_CHANNELS = {"ozon", "ozon-sandbox", "wildberries", "wildberries-sandbox",
                         "yandex-market", "yandex-market-test"}
@@ -38,7 +40,10 @@ OPERATIONS = {
     "/payments/refunds/{id}": ("get",),
     "/cart": ("get", "delete"),
     SELLER + "/orders/detail": ("get",),
-    SELLER + "/checkout-providers": ("get",),
+    SELLER_PROVIDERS: ("get",),
+    SELLER_PROVIDER: ("get", "put"),
+    SELLER_PROVIDER + "/check": ("post",),
+    SELLER_PROVIDER + "/disable": ("post",),
     SELLER + "/synchronizations/detail": ("get",),
     SELLER + "/assistant/report/sync": ("post",),
     SELLER + "/payment-discrepancies": ("get",),
@@ -152,7 +157,8 @@ def validate_operations(document):
             yield from parts(part)
 
     def response(path, method="get", status="200"):
-        return json_schema(responses(paths[path][method], f"{method.upper()} {path}", status)[status])
+        target = responses(paths[path][method], f"{method.upper()} {path}", status)[status]
+        return json_schema(internal(target))
 
     def schema_fields(schema):
         fields = {}
@@ -168,7 +174,7 @@ def validate_operations(document):
 
     providers_path = "/checkout/providers"
     quote_path = "/checkout/shipping/quote"
-    seller_providers_path = SELLER + "/checkout-providers"
+    seller_providers_path = SELLER_PROVIDERS
     for path, method in ((providers_path, "get"), (quote_path, "post"), (seller_providers_path, "get")):
         operation = paths[path][method]
         security = [{"buyerBearer": []}] if path == seller_providers_path else []
@@ -227,6 +233,66 @@ def validate_operations(document):
     constraints(provider["id"], "Seller provider id", enum=["yookassa", "cdek"])
     constraints(provider["status"], "Seller provider status", enum=["disabled", "test", "misconfigured"])
     responses(paths[seller_providers_path]["get"], seller_providers_path, "401", "403")
+
+    seller_get = internal(response(SELLER_PROVIDER))
+    for path, method in ((SELLER_PROVIDER, "get"), (SELLER_PROVIDER, "put"),
+                         (SELLER_PROVIDER + "/check", "post"), (SELLER_PROVIDER + "/disable", "post")):
+        operation = paths[path][method]
+        label = f"{method.upper()} {path}"
+        constraints(operation, label, security=[{"buyerBearer": []}])
+        success = internal(responses(operation, label, "200", "401", "403", "422")["200"])
+        constraints(success["headers"]["Cache-Control"]["schema"], f"{label} Cache-Control", enum=["no-store"])
+        provider_parameter = parameters(path, method, "path")["provider"]
+        constraints(provider_parameter, label, required=True)
+        constraints(provider_parameter["schema"], label, enum=["yookassa", "cdek"])
+        if method != "get":
+            responses(operation, label, "409", "503")
+
+    fields, required = schema_fields(seller_get)
+    expect(set(fields) == required == {"provider", "status", "source", "version", "can_manage", "settings"},
+           "Seller provider response must contain only public settings and state")
+    constraints(fields["provider"], "Seller provider", enum=["yookassa", "cdek"])
+    constraints(fields["status"], "Seller provider status", enum=["disabled", "test", "misconfigured"])
+    constraints(fields["source"], "Seller provider source", enum=["none", "operator", "seller"])
+    constraints(fields["can_manage"], "Seller provider can_manage", type="boolean")
+    version = {"type": "string", "nullable": True, "format": "uuid"}
+    constraints(fields["version"], "Seller provider version", **version)
+    constraints(fields["settings"], "Seller provider settings", nullable=True)
+    settings_variants = fields["settings"]["anyOf"]
+    expect(len(settings_variants) == 3, "Seller settings must describe both providers and null")
+    exact_fields(settings_variants[1], "CDEK public settings", "origin_city_code", "tariff_code", "cities", "packages")
+    yookassa_fields, yookassa_required = schema_fields(settings_variants[0])
+    expect(set(yookassa_fields) == {"shop_id", "receipt"} and yookassa_required == {"shop_id"},
+           "YooKassa settings must leave return URL and credentials under server control")
+    constraints(settings_variants[2], "Disabled seller settings", enum=[None])
+
+    put = paths[SELLER_PROVIDER]["put"]["requestBody"]
+    check = paths[SELLER_PROVIDER + "/check"]["post"]["requestBody"]
+    disable = paths[SELLER_PROVIDER + "/disable"]["post"]["requestBody"]
+    expect(put.get("required") is True and disable.get("required") is True and not check.get("required"),
+           "PUT and disable require a body, check supports the saved profile without a body")
+    write = internal(json_schema(put))
+    expect(write == internal(json_schema(check)), "PUT and check must accept the same provider settings")
+    expect(len(write["oneOf"]) == 2, "Seller provider write requires both provider shapes")
+    for variant, settings, credentials in zip(write["oneOf"], settings_variants,
+                                              (("secret_key",), ("client_id", "client_secret"))):
+        body = exact_fields(variant, "Seller provider write", "expected_version", "settings", "credentials")
+        constraints(body["expected_version"], "Seller provider expected_version", **version)
+        expect(internal(body["settings"]) == internal(settings), "Provider settings must agree on reads and writes")
+        secrets = exact_fields(body["credentials"], "Provider write credentials", *credentials)
+        for secret in secrets.values():
+            constraints(secret, "Provider credentials", type="string", writeOnly=True)
+    body = exact_fields(json_schema(disable), "Seller provider disable", "expected_version")
+    constraints(body["expected_version"], "Seller provider disable version", **version)
+
+    expect(seller_get == internal(response(SELLER_PROVIDER, "put"))
+           == internal(response(SELLER_PROVIDER + "/disable", "post")), "Provider changes must return current settings")
+    check_fields, check_required = schema_fields(response(SELLER_PROVIDER + "/check", "post"))
+    expect(set(check_fields) == check_required == set(fields) | {"check"},
+           "Provider check must include the settings and a safe result")
+    result = exact_fields(check_fields["check"], "Provider check result", "status")
+    constraints(result["status"], "Provider check status", enum=["verified", "format_only", "rejected", "unavailable"])
+
     shipping = internal(response(SELLER + "/orders/detail"))["properties"]["shipping"]["properties"]
     constraints(shipping["method"], "Seller shipping", enum=["delivery", "pickup", "carrier", None])
     constraints(shipping["provider"], "Seller shipping provider", enum=["cdek"])
@@ -257,10 +323,14 @@ def validate_operations(document):
         ("IntegrationOrderItem", item, {"offer_id", "qty", "price"}),
     ):
         constraints(model, label, type="object", additionalProperties=False)
-        expect(set(model["required"]) == set(model["properties"]) == names, f"{label} has unexpected fields")
+        optional = {"shipping_fee"} if model is order else set()
+        expect(set(model["required"]) == names and set(model["properties"]) == names | optional,
+               f"{label} has unexpected fields")
     money = r"^-?[0-9]+\.[0-9]{2}$"
     constraints(order["properties"]["updated_at"], "IntegrationOrder.updated_at", type="string", format="date-time")
     constraints(order["properties"]["total"], "IntegrationOrder.total", type="string", nullable=True, pattern=money)
+    constraints(order["properties"]["shipping_fee"], "IntegrationOrder.shipping_fee", type="string", nullable=True,
+                pattern=r"^[0-9]+\.[0-9]{2}$")
     constraints(order["properties"]["currency"], "IntegrationOrder.currency", type="string", nullable=True,
                 pattern=r"^[A-Z]{3}$")
     constraints(item["properties"]["price"], "IntegrationOrderItem.price", type="string", nullable=True, pattern=money)

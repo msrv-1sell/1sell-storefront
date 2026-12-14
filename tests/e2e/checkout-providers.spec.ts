@@ -13,6 +13,10 @@ const policy = { tenant_id: 'test-shop', version: 'test-terms', document_url: do
 } }
 
 type Submitted = { key: unknown; session: unknown; body: Record<string, unknown> }
+type Profile = 'initial' | 'changed' | 'disabled'
+type Estimate = { profile: Profile; fee: string; point: string }
+const estimates = new Map<string, Estimate>()
+const committed = new Map<string, { submission: Submitted; amount: string }>()
 let cart = [offer]
 let quoteHttp = 200
 let orderHttp = 201
@@ -20,6 +24,9 @@ let holdResponse: (() => void) | undefined
 let delayed = false
 let loseResponse = false
 let providersAvailable = true
+let providersHttp = 200
+let providerReads = 0
+let profile: Profile = 'initial'
 let submissions: Submitted[] = []
 let quotes: { city_code: number; items: unknown }[] = []
 let paid = 0
@@ -37,9 +44,13 @@ const core = createServer(async (req, res) => {
   if (req.url === '/api/v1/meta/sale-terms') return json(200, policy)
   if (req.url === '/api/v1/meta/address-config') return json(200, { enabled: false })
   if (req.url === '/api/v1/checkout/providers') {
-    return providersAvailable ? json(200, { payment: 'yookassa-test', shipping: [{ id: 'cdek', cities: [
+    providerReads++
+    if (providersHttp !== 200) return json(providersHttp, { diagnostic: 'upstream provider details' })
+    if (!providersAvailable) return json(404, {})
+    if (profile === 'disabled') return json(200, { payment: null, shipping: [] })
+    return json(200, { payment: 'yookassa-test', shipping: [{ id: 'cdek', cities: [
       { code: 44, name: 'Москва' }, { code: 137, name: 'Санкт-Петербург' },
-    ] }] }) : json(404, {})
+    ] }] })
   }
   if (req.url === '/api/v1/cart') {
     res.setHeader('ETag', 'W/"1"')
@@ -59,27 +70,44 @@ const core = createServer(async (req, res) => {
       await new Promise<void>(resolve => { holdResponse = resolve })
     }
     if (quoteHttp !== 200) return json(quoteHttp, { info: 'not for the storefront' })
-    return json(200, { provider: 'cdek', quote_id: `test-quote-${quotes.length}`,
-      expires_at: new Date(Date.now() + 60_000).toISOString(), fee: '345.50', currency: 'RUB',
-      min_days: 1, max_days: 2, points: [{ code: 'MSK1', address: pointAddress }],
+    if (profile === 'disabled') return json(422, { detail: { code: 'shipping_provider_disabled' } })
+    const quoteId = `test-quote-${quotes.length}`
+    const estimate = { profile, fee: profile === 'changed' ? '499.50' : '345.50',
+      point: profile === 'changed' ? 'MSK2' : 'MSK1' }
+    estimates.set(quoteId, estimate)
+    return json(200, { provider: 'cdek', quote_id: quoteId,
+      expires_at: new Date(Date.now() + 60_000).toISOString(), fee: estimate.fee, currency: 'RUB',
+      min_days: 1, max_days: 2, points: [{ code: estimate.point, address: pointAddress }],
     })
   }
   if (req.url === '/api/v1/orders' && req.method === 'POST') {
     const data = await body()
-    submissions.push({ key: req.headers['idempotency-key'], session: req.headers['x-guest-order-session'], body: data })
-    if (loseResponse) {
-      loseResponse = false
-      req.socket.destroy()
-      return
+    const submission = { key: req.headers['idempotency-key'], session: req.headers['x-guest-order-session'], body: data }
+    submissions.push(submission)
+    const previous = committed.get(data.id)
+    if (previous && JSON.stringify(previous.submission) !== JSON.stringify(submission)) return json(409, {})
+    if (!previous) {
+      if (orderHttp !== 201) return json(orderHttp, { detail: { code: 'shipping_quote_invalid' } })
+      const estimate = estimates.get(data.shipping_quote_id)
+      if (data.fulfillment_method === 'carrier' &&
+          (profile === 'disabled' || estimate?.profile !== profile || estimate.point !== data.pickup_point_code)) {
+        return json(409, { detail: { code: 'shipping_quote_invalid' } })
+      }
+      const amount = (offer.price + Number(estimate?.fee ?? 0)).toFixed(2)
+      committed.set(data.id, { submission, amount })
+      if (loseResponse) {
+        loseResponse = false
+        req.socket.destroy()
+        return
+      }
     }
-    if (orderHttp !== 201) return json(orderHttp, { detail: { code: 'shipping_quote_invalid' } })
-    if (req.headers['x-guest-order-session']) res.setHeader('X-Guest-Order-Session', req.headers['x-guest-order-session'])
-    return json(201, { id: data.id, status: 'new', total: 1596 })
+    if (submission.session) res.setHeader('X-Guest-Order-Session', submission.session)
+    return json(201, { id: data.id, status: 'new', total: Number(committed.get(data.id)!.amount) })
   }
   const payment = /^\/api\/v1\/orders\/([^/]+)\/checkout\/payment$/.exec(req.url ?? '')
   if (payment) {
     if (req.method === 'POST') paid++
-    return json(200, { order_id: payment[1], amount: '1596.00', currency: 'RUB', payment_status: 'not_started',
+    return json(200, { order_id: payment[1], amount: committed.get(payment[1])?.amount ?? '1596.00', currency: 'RUB', payment_status: 'not_started',
       reservation_state: 'held', next_action: null })
   }
   return json(404, {})
@@ -99,6 +127,11 @@ test.beforeEach(async ({ context, baseURL }) => {
   holdResponse = undefined
   loseResponse = false
   providersAvailable = true
+  providersHttp = 200
+  providerReads = 0
+  profile = 'initial'
+  estimates.clear()
+  committed.clear()
   submissions = []
   quotes = []
   paid = 0
@@ -119,9 +152,9 @@ async function selectCarrier(page: Page) {
   await page.getByLabel('Город доставки').selectOption('44')
 }
 
-async function choosePoint(page: Page) {
+async function choosePoint(page: Page, code = 'MSK1') {
   await page.getByRole('button', { name: 'Рассчитать доставку' }).click()
-  await page.getByRole('combobox', { name: 'Пункт выдачи', exact: true }).selectOption('MSK1')
+  await page.getByRole('combobox', { name: 'Пункт выдачи', exact: true }).selectOption(code)
 }
 
 for (const width of [320, 390, 1200]) {
@@ -232,6 +265,7 @@ test('потерянный ответ повторяется с прежними
   await checkout(page)
   await selectCarrier(page)
   await choosePoint(page)
+  const readsBeforeOrder = providerReads
   loseResponse = true
   await page.getByRole('button', { name: 'Создать заказ' }).click()
   await expect(page.locator('.checkout').getByRole('alert')).toContainText('Ответ о создании заказа не получен')
@@ -239,6 +273,7 @@ test('потерянный ответ повторяется с прежними
   await expect(page.getByRole('radio', { name: 'Самовывоз' })).toBeDisabled()
   await page.clock.fastForward(61_000)
   await expect(page.getByRole('combobox', { name: 'Пункт выдачи', exact: true })).toHaveCount(0)
+  expect(providerReads).toBe(readsBeforeOrder)
   await page.evaluate(() => window.scrollTo(0, 0))
   await page.screenshot({ fullPage: true, path: testInfo.outputPath('checkout-retry-after-expiry.png') })
   await retry.click()
@@ -246,8 +281,127 @@ test('потерянный ответ повторяется с прежними
   expect(submissions).toHaveLength(2)
   expect(submissions[0].session).toMatch(/^[a-zA-Z0-9_-]{43}$/)
   expect(submissions[0]).toEqual(submissions[1])
+  expect(committed.size).toBe(1)
   expect(quotes).toHaveLength(1)
   expect(paid).toBe(0)
+})
+
+test('смена профиля отклоняет старую котировку и принимает новый итог на desktop', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 })
+  await checkout(page)
+  await selectCarrier(page)
+  await choosePoint(page)
+  await expect(page.getByText(/Итого с доставкой 1\s596,00\s*₽/)).toBeVisible()
+
+  profile = 'changed'
+  const submit = page.getByRole('button', { name: 'Создать заказ' })
+  await submit.click()
+  await expect(page.getByText(/Рассчитайте доставку заново/)).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await expect(page.getByText(/Итого с доставкой/)).toHaveCount(0)
+  expect(committed.size).toBe(0)
+  expect(submissions).toHaveLength(1)
+  await expect(page.getByRole('combobox', { name: 'Пункт выдачи', exact: true })).toHaveCount(0)
+
+  await choosePoint(page, 'MSK2')
+  await expect(page.getByText(/Итого с доставкой 1\s750,00\s*₽/)).toBeVisible()
+  await submit.click()
+  await expect(page.getByText('К оплате 1750.00 RUB')).toBeVisible()
+  expect(submissions.map(request => request.body.pickup_point_code)).toEqual(['MSK1', 'MSK2'])
+  expect(submissions.map(request => request.body.shipping_quote_id)).toEqual(['test-quote-1', 'test-quote-2'])
+  expect(submissions[1].key).toBe(submissions[0].key)
+  expect(submissions[1].session).toBe(submissions[0].session)
+  expect(committed.size).toBe(1)
+  expect(paid).toBe(0)
+})
+
+test('отключение профилей в открытом чекауте сохраняет самовывоз на 390px', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  await checkout(page)
+  await selectCarrier(page)
+  await choosePoint(page)
+  const openedAt = await page.evaluate(() => performance.timeOrigin)
+  profile = 'disabled'
+
+  const submit = page.getByRole('button', { name: 'Создать заказ' })
+  await submit.click()
+  await expect(page.getByText(/СДЭК больше недоступен/)).toBeVisible()
+  await expect(page.getByRole('radio', { name: /СДЭК/ })).toHaveCount(0)
+  await expect(page.getByText(/ЮKassa/)).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Пункт выдачи', exact: true })).toHaveCount(0)
+  await expect(page.getByLabel('Имя', { exact: true })).toHaveValue('Синтетический покупатель')
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('buyer@example.test')
+  await expect(page.getByRole('checkbox', { name: /Принимаю оферту/ })).toBeChecked()
+  await expect(page.locator('.checkout-cart-summary')).toContainText('1\u00a0250,50')
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(openedAt)
+  expect(committed.size).toBe(0)
+  expect(submissions).toHaveLength(1)
+
+  await page.getByRole('radio', { name: 'Самовывоз' }).check()
+  await expect(page.getByText('Тестовая точка самовывоза')).toBeVisible()
+  await expect(page.getByText(/Итого с доставкой/)).toHaveCount(0)
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.screenshot({ fullPage: true, path: testInfo.outputPath('checkout-carrier-disabled-390.png') })
+  await submit.click()
+  await expect(page.getByText('К оплате 1250.50 RUB')).toBeVisible()
+  await expect(page.getByText(/В магазине включена тестовая оплата/)).toHaveCount(0)
+  expect(submissions[1].body.fulfillment_method).toBe('pickup')
+  for (const field of ['shipping_quote_id', 'pickup_point_code', 'shipping', 'shipping_address_id']) {
+    expect(submissions[1].body).not.toHaveProperty(field)
+  }
+  expect(committed.size).toBe(1)
+  expect(paid).toBe(0)
+
+  await page.goto('/checkout')
+  await expect(page.getByRole('radio', { name: /СДЭК/ })).toHaveCount(0)
+  await expect(page.getByText(/ЮKassa/)).toHaveCount(0)
+})
+
+test('422 расчёта обновляет доступные способы, а при сбое скрывает старый профиль', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 })
+  await checkout(page)
+  await selectCarrier(page)
+  await choosePoint(page)
+  quoteHttp = 422
+  providersHttp = 503
+
+  await page.getByRole('button', { name: 'Пересчитать доставку' }).click()
+  await expect(page.getByText('Не удалось обновить способы доставки и оплаты магазина.')).toBeVisible()
+  await expect(page.getByRole('radio', { name: /СДЭК/ })).toHaveCount(0)
+  await expect(page.getByText(/ЮKassa/)).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: 'Самовывоз' })).toBeEnabled()
+  expect(submissions).toHaveLength(0)
+
+  providersHttp = 200
+  await page.getByRole('button', { name: 'Обновить способы доставки и оплаты' }).click()
+  await expect(page.getByRole('radio', { name: /СДЭК/ })).toBeEnabled()
+  await expect(page.getByText(/Оплата через ЮKassa/)).toBeVisible()
+  await selectCarrier(page)
+  profile = 'disabled'
+  quoteHttp = 200
+  await page.getByRole('button', { name: 'Рассчитать доставку' }).click()
+  await expect(page.getByText(/СДЭК больше недоступен/)).toBeVisible()
+  await expect(page.getByRole('radio', { name: /СДЭК/ })).toHaveCount(0)
+  await expect(page.getByText(/Оплата через ЮKassa/)).toHaveCount(0)
+  expect(submissions).toHaveLength(0)
+})
+
+test('BFF настроек использует GET без кеша и не возвращает диагноз Core', async ({ request }) => {
+  const path = '/api/checkout/providers'
+  const accepted = await request.get(path)
+  expect(accepted.status()).toBe(200)
+  expect(accepted.headers()['cache-control']).toContain('no-store')
+  expect(await accepted.json()).toMatchObject({ payment: 'yookassa-test', shipping: [{ id: 'cdek' }] })
+  const method = await request.post(path)
+  expect(method.status()).toBe(405)
+  expect(method.headers().allow).toBe('GET')
+  const unknown = await request.get(path, { headers: { host: 'unverified.example.test' } })
+  expect(unknown.status()).toBe(404)
+  providersHttp = 503
+  const failure = await request.get(path)
+  expect(failure.status()).toBe(503)
+  expect(failure.headers()['cache-control']).toContain('no-store')
+  expect(await failure.json()).toEqual({ error: 'checkout_providers_unavailable' })
 })
 
 test('с Core 0.1.38 остаётся штатный самовывоз', async ({ page }) => {

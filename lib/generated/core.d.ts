@@ -458,6 +458,50 @@ export interface paths {
      */
     get: operations["getSellerCheckoutProviders"];
   };
+  "/seller/shops/{tenant_id}/checkout-providers/{provider}": {
+    /**
+     * Получить настройки тестового провайдера без секретов
+     * @description Требуется integrations.manage. Провайдер не вызывается.
+     */
+    get: operations["getSellerCheckoutProviderSettings"];
+    /**
+     * Подключить или обновить тестового провайдера
+     * @description Требуется integrations.manage и допуск оператора. При первом изменении expected_version равна null. Перед сохранением Core проверяет данные у тестового провайдера без создания платежа или отправления.
+     */
+    put: operations["putSellerCheckoutProviderSettings"];
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerCheckoutProviderTenant"];
+        provider: components["parameters"]["SellerCheckoutProviderId"];
+      };
+    };
+  };
+  "/seller/shops/{tenant_id}/checkout-providers/{provider}/check": {
+    /**
+     * Проверить тестовый профиль без сохранения
+     * @description Тело можно опустить для проверки действующего профиля. Проверка не создаёт платежа или отправления. Результат проверки переданных данных не меняет сохранённые настройки.
+     */
+    post: operations["checkSellerCheckoutProviderSettings"];
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerCheckoutProviderTenant"];
+        provider: components["parameters"]["SellerCheckoutProviderId"];
+      };
+    };
+  };
+  "/seller/shops/{tenant_id}/checkout-providers/{provider}/disable": {
+    /**
+     * Отключить новые операции у тестового провайдера
+     * @description Возвраты и сверка ранее начатых операций используют привязанный профиль. Отключение не восстанавливает профиль оператора.
+     */
+    post: operations["disableSellerCheckoutProvider"];
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerCheckoutProviderTenant"];
+        provider: components["parameters"]["SellerCheckoutProviderId"];
+      };
+    };
+  };
   "/seller/shops/{tenant_id}/orders/detail": {
     /**
      * Получить сведения о заказе в кабинете продавца
@@ -742,6 +786,80 @@ export interface components {
           status: "disabled" | "test" | "misconfigured";
         })[];
     };
+    SellerCheckoutProviderVersion: {
+      /** Format: uuid */
+      expected_version: string | null;
+    };
+    SellerCheckoutProviderWrite: components["schemas"]["SellerYookassaProviderWrite"] | components["schemas"]["SellerCdekProviderWrite"];
+    SellerYookassaProviderWrite: {
+      /** Format: uuid */
+      expected_version: string | null;
+      settings: components["schemas"]["SellerYookassaProviderSettings"];
+      credentials: {
+        secret_key: string;
+      };
+    };
+    SellerYookassaProviderSettings: {
+      shop_id: string;
+      receipt?: {
+        /** @enum {string} */
+        mode: "with_payment";
+        vat_code: number;
+        /** @enum {string} */
+        payment_subject: "commodity" | "excise";
+        /** @enum {string} */
+        payment_mode: "full_payment" | "full_prepayment";
+        delivery_vat_code?: number;
+      };
+    };
+    SellerCdekProviderWrite: {
+      /** Format: uuid */
+      expected_version: string | null;
+      settings: components["schemas"]["SellerCdekProviderSettings"];
+      credentials: {
+        client_id: string;
+        client_secret: string;
+      };
+    };
+    SellerCdekProviderSettings: {
+      origin_city_code: number;
+      /** @enum {integer} */
+      tariff_code: 136 | 138;
+      cities: {
+          code: number;
+          name: string;
+        }[];
+      /** @description Упаковка одной единицы товара по offer_id. Вес в граммах, габариты в сантиметрах. */
+      packages: {
+        [key: string]: {
+          weight: number;
+          length: number;
+          width: number;
+          height: number;
+        };
+      };
+    };
+    SellerCheckoutProviderSettings: {
+      /** @enum {string} */
+      provider: "yookassa" | "cdek";
+      /** @enum {string} */
+      status: "disabled" | "test" | "misconfigured";
+      /** @enum {string} */
+      source: "none" | "operator" | "seller";
+      /** Format: uuid */
+      version: string | null;
+      can_manage: boolean;
+      settings: (components["schemas"]["SellerYookassaProviderSettings"] | components["schemas"]["SellerCdekProviderSettings"] | null) | null;
+    };
+    SellerCheckoutProviderChecked: components["schemas"]["SellerCheckoutProviderSettings"] & ({
+      check: {
+        /**
+         * @description Подтверждение тестовым провайдером, только локальная проверка, отказ провайдера или недоступность соответственно.
+         * @enum {string}
+         */
+        status: "verified" | "format_only" | "rejected" | "unavailable";
+      };
+    });
     OrderCreateRequest: {
       id?: string;
       /**
@@ -1072,6 +1190,11 @@ export interface components {
        * @example 350.50
        */
       total: string | null;
+      /**
+       * @description Сохранённая стоимость доставки в валюте заказа. Она уже включена в total. Для отсутствующего снимка поле может отсутствовать или быть null.
+       * @example 345.50
+       */
+      shipping_fee?: string | null;
       /** @description Сохранённая валюта checkout из резерва или связанного агентского предложения. Для заказа без такого снимка возвращается null. */
       currency: string | null;
       items: components["schemas"]["IntegrationOrderItem"][];
@@ -1330,8 +1453,20 @@ export interface components {
       geo_lon?: number | null;
     };
   };
-  responses: never;
+  responses: {
+    /** @description Текущий режим и настройки провайдера без данных аутентификации. */
+    SellerCheckoutProviderSettings: {
+      headers: {
+        "Cache-Control"?: "no-store";
+      };
+      content: {
+        "application/json": components["schemas"]["SellerCheckoutProviderSettings"];
+      };
+    };
+  };
   parameters: {
+    SellerCheckoutProviderTenant: string;
+    SellerCheckoutProviderId: "yookassa" | "cdek";
     SellerTenantId: string;
     /** @description Идентификатор магазина. */
     AgentCommerceTenant?: string;
@@ -4186,6 +4321,161 @@ export interface operations {
       };
       /** @description Нет права integrations.manage для магазина. */
       403: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить настройки тестового провайдера без секретов
+   * @description Требуется integrations.manage. Провайдер не вызывается.
+   */
+  getSellerCheckoutProviderSettings: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerCheckoutProviderTenant"];
+        provider: components["parameters"]["SellerCheckoutProviderId"];
+      };
+    };
+    responses: {
+      200: components["responses"]["SellerCheckoutProviderSettings"];
+      /** @description Требуется сессия продавца. */
+      401: {
+        content: never;
+      };
+      /** @description Нет права integrations.manage для магазина. */
+      403: {
+        content: never;
+      };
+      /** @description Некорректный идентификатор провайдера. */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Подключить или обновить тестового провайдера
+   * @description Требуется integrations.manage и допуск оператора. При первом изменении expected_version равна null. Перед сохранением Core проверяет данные у тестового провайдера без создания платежа или отправления.
+   */
+  putSellerCheckoutProviderSettings: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerCheckoutProviderTenant"];
+        provider: components["parameters"]["SellerCheckoutProviderId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SellerCheckoutProviderWrite"];
+      };
+    };
+    responses: {
+      200: components["responses"]["SellerCheckoutProviderSettings"];
+      /** @description Требуется сессия продавца. */
+      401: {
+        content: never;
+      };
+      /** @description Нет полномочия магазина или допуска оператора. */
+      403: {
+        content: never;
+      };
+      /** @description Профиль был изменён. Получите текущие настройки перед повтором. */
+      409: {
+        content: never;
+      };
+      /** @description Некорректные данные или тестовый провайдер отклонил проверку. */
+      422: {
+        content: never;
+      };
+      /** @description Проверка или защищённое хранилище недоступны. Профиль не перезаписан. */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Проверить тестовый профиль без сохранения
+   * @description Тело можно опустить для проверки действующего профиля. Проверка не создаёт платежа или отправления. Результат проверки переданных данных не меняет сохранённые настройки.
+   */
+  checkSellerCheckoutProviderSettings: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerCheckoutProviderTenant"];
+        provider: components["parameters"]["SellerCheckoutProviderId"];
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["SellerCheckoutProviderWrite"];
+      };
+    };
+    responses: {
+      /** @description Текущие настройки и результат проверки. */
+      200: {
+        headers: {
+          "Cache-Control"?: "no-store";
+        };
+        content: {
+          "application/json": components["schemas"]["SellerCheckoutProviderChecked"];
+        };
+      };
+      /** @description Требуется сессия продавца. */
+      401: {
+        content: never;
+      };
+      /** @description Нет полномочия магазина или допуска оператора. */
+      403: {
+        content: never;
+      };
+      /** @description Профиль изменился или нет сохранённого профиля для проверки. */
+      409: {
+        content: never;
+      };
+      /** @description Некорректные данные. */
+      422: {
+        content: never;
+      };
+      /** @description Защищённое хранилище недоступно. */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Отключить новые операции у тестового провайдера
+   * @description Возвраты и сверка ранее начатых операций используют привязанный профиль. Отключение не восстанавливает профиль оператора.
+   */
+  disableSellerCheckoutProvider: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerCheckoutProviderTenant"];
+        provider: components["parameters"]["SellerCheckoutProviderId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SellerCheckoutProviderVersion"];
+      };
+    };
+    responses: {
+      200: components["responses"]["SellerCheckoutProviderSettings"];
+      /** @description Требуется сессия продавца. */
+      401: {
+        content: never;
+      };
+      /** @description Нет полномочия магазина или допуска оператора. */
+      403: {
+        content: never;
+      };
+      /** @description Профиль изменился. Получите текущие настройки перед повтором. */
+      409: {
+        content: never;
+      };
+      /** @description Некорректные данные. */
+      422: {
+        content: never;
+      };
+      /** @description Защищённое хранилище недоступно. */
+      503: {
         content: never;
       };
     };

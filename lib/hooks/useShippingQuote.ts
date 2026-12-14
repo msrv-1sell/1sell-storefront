@@ -67,7 +67,7 @@ export function useShippingQuote(cityCode: number | null, cartItems: CartItem[])
       if (active.current !== controller) return
       if (!response.ok) {
         setNotice({ context, text: shippingQuoteError(response.status) })
-        return
+        return response.status
       }
       const quote = shippingQuoteSchema.parse(await response.json())
       if (active.current !== controller) return

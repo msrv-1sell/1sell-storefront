@@ -473,7 +473,9 @@ export class ApiResponseError extends Error {
   }
 }
 
-async function postJson<TRequest extends Record<string, unknown>, TResponse>(path: string, body: TRequest, onResponse?: (headers: Headers) => void): Promise<TResponse> {
+async function postJson<TRequest extends Record<string, unknown>, TResponse>(
+  path: string, body: TRequest, onResponse?: (headers: Headers) => void, maxRetries = 3,
+): Promise<TResponse> {
   const isBrowser = typeof window !== "undefined";
   const serverPath = path.replace(/^\//, "");
   const url = isBrowser ? new URL(`/api${path}`, window.location.origin) : new URL(serverPath, BASE_URL);
@@ -484,7 +486,7 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(pat
     method: "POST",
     headers,
     body: JSON.stringify(body),
-  });
+  }, maxRetries);
   if (!res.ok) {
     throw new ApiResponseError(res.status);
   }
@@ -496,7 +498,7 @@ export async function createOrder(payload: { items: Array<Record<string, unknown
   let acceptedVersion: string | undefined;
   const data = await postJson<Parameters<typeof createOrder>[0], unknown>("/orders", payload, headers => {
     acceptedVersion = readAcceptedSaleTermsVersion(headers);
-  });
+  }, 0);
   const parsed = orderSchema.safeParse(data);
   if (!parsed.success) throw new Error("Invalid Order payload");
   if (acceptedVersion) onAcceptedVersion?.(acceptedVersion);
@@ -533,8 +535,7 @@ export async function confirmPayment(payment_intent: string): Promise<{ payment_
 }
 
 
-async function fetchWithHandling(input: RequestInfo, init?: RequestInit): Promise<Response> {
-  const maxRetries = 3;
+async function fetchWithHandling(input: RequestInfo, init?: RequestInit, maxRetries = 3): Promise<Response> {
   let attempt = 0;
   while (true) {
     const res = await fetch(input, init);
