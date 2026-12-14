@@ -28,6 +28,9 @@ npm ci
 
 **Обязательные переменные:**
 - `CORE_API_BASE_URL` - URL Core API
+- `NEXT_PUBLIC_STANDALONE_PWA_ORIGIN` разрешает регистрацию service worker для отдельной установки.
+  Укажите точный HTTPS origin без пути при сборке, если внешний сервер этой установки
+  самостоятельно обслуживает файлы автономного режима. Для SaaS оставляйте переменную пустой.
 
 **Переменные для мониторинга:**
 - `NEXT_PUBLIC_APP_ENV` — окружение (`development`, `staging`, `production`)

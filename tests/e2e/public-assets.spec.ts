@@ -54,3 +54,28 @@ test('asset exceptions use exact paths and still validate the storefront hostnam
     expect(login.searchParams.get('redirect')).toBe(path)
   }
 })
+
+test('SaaS не регистрирует service worker и не запрашивает sw.js', async ({ page }) => {
+  const workerRequests: string[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/sw.js') workerRequests.push(request.url())
+  })
+  await page.addInitScript(() => {
+    const attempts: string[] = []
+    Object.defineProperty(window, 'standalonePwaAttempts', { value: attempts })
+    if (navigator.serviceWorker) {
+      navigator.serviceWorker.register = async url => {
+        attempts.push(String(url))
+        throw new Error('registration intercepted')
+      }
+    }
+  })
+  await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
+  await page.goto('/', { waitUntil: 'load' })
+  const switcher = page.locator('.language-switcher button')
+  const initialLanguage = await switcher.innerText()
+  await switcher.click()
+  await expect(switcher).not.toHaveText(initialLanguage)
+  expect(await page.evaluate(() => Reflect.get(window, 'standalonePwaAttempts'))).toEqual([])
+  expect(workerRequests).toEqual([])
+})

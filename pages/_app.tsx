@@ -12,11 +12,14 @@ import "../styles/globals.css";
 export default function App({ Component, pageProps }: AppProps) {
   initSentry();
   useEffect(() => {
-    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-      const onLoad = () => navigator.serviceWorker.register('/sw.js').catch(() => {});
-      window.addEventListener('load', onLoad);
-      return () => window.removeEventListener('load', onLoad);
-    }
+    const origin = process.env.NEXT_PUBLIC_STANDALONE_PWA_ORIGIN;
+    if (!origin || window.location.protocol !== 'https:' || window.location.origin !== origin ||
+        !('serviceWorker' in navigator)) return;
+
+    const register = () => { void navigator.serviceWorker.register('/sw.js').catch(() => {}); };
+    if (document.readyState === 'complete') register();
+    else window.addEventListener('load', register, { once: true });
+    return () => window.removeEventListener('load', register);
   }, []);
   return (
     <I18nProvider>
