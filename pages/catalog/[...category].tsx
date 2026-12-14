@@ -6,17 +6,19 @@ import { getCategoryPathTitle } from "../../lib/category-title-utils";
 import CatalogPage from "../../components/CatalogPage";
 import Header from "../../components/Header";
 import CategoryBreadcrumbItem from "../../components/CategoryBreadcrumbItem";
+import { useI18n } from "../../lib/i18n";
 
 export default function CategoryPage() {
   const router = useRouter();
+  const { t } = useI18n();
   const categoryPath = Array.isArray(router.query.category) ? router.query.category.join('/') : (router.query.category || "");
-  const [categoryTitle, setCategoryTitle] = useState<string>("Каталог");
+  const [categoryTitle, setCategoryTitle] = useState<string>();
   const categorySegments = getCategoryPathSegments(categoryPath);
 
   // Получаем информацию о текущей категории для breadcrumbs
   useEffect(() => {
     if (!categoryPath) {
-      setCategoryTitle("Каталог");
+      setCategoryTitle(undefined);
       return;
     }
 
@@ -54,7 +56,7 @@ export default function CategoryPage() {
                 onMouseEnter={(e) => (e.target as HTMLElement).style.color = '#2563eb'}
                 onMouseLeave={(e) => (e.target as HTMLElement).style.color = '#6b7280'}
               >
-                Главная
+                {t('home')}
               </Link>
             </li>
             <li style={{ display: 'flex', alignItems: 'center' }}>
@@ -69,7 +71,7 @@ export default function CategoryPage() {
                 onMouseEnter={(e) => (e.target as HTMLElement).style.color = '#2563eb'}
                 onMouseLeave={(e) => (e.target as HTMLElement).style.color = '#6b7280'}
               >
-                Каталог
+                {t('catalog')}
               </Link>
             </li>
             {categorySegments.map((segment, index) => {
@@ -88,9 +90,8 @@ export default function CategoryPage() {
         </nav>
 
         <CatalogPage
-          title={categoryTitle}
+          title={categoryTitle || t('catalog')}
           category={categoryPath}
-          showCategoryTree={true}
         />
       </div>
     </>

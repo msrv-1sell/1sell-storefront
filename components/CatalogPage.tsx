@@ -9,6 +9,7 @@ import CatalogGrid from "./CatalogGrid";
 import SidebarFilters from "./SidebarFilters";
 import ActiveFilters from "./ActiveFilters";
 import StoreAssistant from "./StoreAssistant";
+import { useStorefrontLayout } from "./StoreAppearance";
 
 const fetcher = async (key: string) => {
   const url = new URL(key);
@@ -40,15 +41,17 @@ const fetcher = async (key: string) => {
 interface CatalogPageProps {
   title?: string;
   category?: string;
-  showCategoryTree?: boolean;
+  secondaryHeading?: boolean;
 }
 
 const CatalogPage: React.FC<CatalogPageProps> = ({
   title = "Каталог",
   category = "",
-  showCategoryTree = true
+  secondaryHeading = false,
 }) => {
   const router = useRouter();
+  const editorial = useStorefrontLayout() === 'editorial';
+  const { t, lang } = useI18n();
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(12);
@@ -158,9 +161,9 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
   const { show } = useToast();
   useEffect(() => {
     if (error) {
-      show({ type: "error", text: "Ошибка загрузки каталога" });
+      show({ type: "error", text: t("catalog_error") });
     }
-  }, [error, show]);
+  }, [error, show, t]);
 
   // Обработчик для динамических фильтров
   const handleDynamicFiltersChange = (filters: Record<string, string[]>) => {
@@ -194,7 +197,6 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
 
   const items = data || [];
   const { add } = useCart();
-  const { t } = useI18n();
 
   // Фильтрация происходит на сервере через API
   const filteredItems = items;
@@ -229,18 +231,31 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
       usp.set('filters', JSON.stringify(dynamicFilters));
     }
     
-    const currentPath = window.location.pathname;
-    const next = `${currentPath}?${usp.toString()}`;
+    const { pathname, hash } = window.location;
+    const next = `${pathname}?${usp.toString()}${hash}`;
     window.history.replaceState(null, "", next);
   }
 
   useEffect(() => { applyFilters(); }, [q, page, pageSize, sort, priceMin, priceMax, dynamicFilters, category]);
 
+  const Heading = secondaryHeading ? 'h2' : 'h1';
+  const filters = (
+    <SidebarFilters
+      category={category}
+      searchQuery={q}
+      priceMin={priceMin}
+      priceMax={priceMax}
+      onFiltersChange={handleDynamicFiltersChange}
+      onCategorySelect={handleCategorySelect}
+      initialFilters={dynamicFilters}
+      facets={facets}
+      className="catalog-filters"
+      style={{ backgroundColor: '#f9fafb', padding: 20, borderRadius: 8 }}
+    />
+  );
   return (
-    <div style={{ maxWidth: 1200, margin: "0 auto", padding: "24px 16px" }}>
-      <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 24, color: '#111827' }}>
-        {title}
-      </h1>
+    <div className={editorial ? 'catalog-page editorial-catalog' : 'catalog-page'}>
+      <Heading className="catalog-heading">{title}</Heading>
       <StoreAssistant />
       
       {/* Активные фильтры */}
@@ -254,27 +269,13 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
       {/* Двухколоночный layout */}
       <div className="catalog-layout">
         {/* Левая панель - фильтры */}
-        <aside>
-          <SidebarFilters
-            category={category}
-            searchQuery={q}
-            priceMin={priceMin}
-            priceMax={priceMax}
-            onFiltersChange={handleDynamicFiltersChange}
-            onCategorySelect={handleCategorySelect}
-            initialFilters={dynamicFilters}
-            facets={facets} // Передаем фасеты
-            className="catalog-filters"
-            style={{
-              backgroundColor: '#f9fafb',
-              padding: 20,
-              borderRadius: 8
-            }}
-          />
+        <aside>{editorial
+          ? <details className="editorial-filters"><summary>{t('filters_categories')}</summary>{filters}</details>
+          : filters}
         </aside>
         
         {/* Правая панель - товары */}
-        <main>
+        <div className="catalog-results">
           {/* Панель управления */}
           <div className="catalog-controls" style={{
             display: 'flex', 
@@ -284,8 +285,9 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
             flexWrap: 'wrap'
           }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <label style={{ fontSize: 14, fontWeight: 500 }}>Сортировка:</label>
+              <label htmlFor="catalog-sort" style={{ fontSize: 14, fontWeight: 500 }}>{t('sort_by')}:</label>
               <select 
+                id="catalog-sort"
                 value={sort} 
                 onChange={(e) => setSort(e.target.value)}
                 style={{ 
@@ -295,17 +297,18 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
                   fontSize: 14
                 }}
               >
-                <option value="">По умолчанию</option>
-                <option value="price_asc">Цена: по возрастанию</option>
-                <option value="price_desc">Цена: по убыванию</option>
-                <option value="title_asc">Название: А-Я</option>
-                <option value="title_desc">Название: Я-А</option>
+                <option value="">{t('sort_default')}</option>
+                <option value="price_asc">{t('price_low_high')}</option>
+                <option value="price_desc">{t('price_high_low')}</option>
+                <option value="title_asc">{t('title_ascending')}</option>
+                <option value="title_desc">{t('title_descending')}</option>
               </select>
             </div>
             
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <label style={{ fontSize: 14, fontWeight: 500 }}>Цена от:</label>
+              <label htmlFor="catalog-price-min" style={{ fontSize: 14, fontWeight: 500 }}>{t('price_from')}:</label>
               <input 
+                id="catalog-price-min"
                 type="number" 
                 value={priceMin} 
                 onChange={(e) => setPriceMin(e.target.value)}
@@ -318,8 +321,9 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
                   fontSize: 14
                 }}
               />
-              <label style={{ fontSize: 14, fontWeight: 500 }}>до:</label>
+              <label htmlFor="catalog-price-max" style={{ fontSize: 14, fontWeight: 500 }}>{t('price_to')}:</label>
               <input 
+                id="catalog-price-max"
                 type="number" 
                 value={priceMax} 
                 onChange={(e) => setPriceMax(e.target.value)}
@@ -338,14 +342,14 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
           {/* Результаты поиска */}
           {isLoading ? (
             <div style={{ textAlign: 'center', padding: '40px 0' }}>
-              <div style={{ fontSize: 16, color: '#6b7280' }}>Загрузка товаров...</div>
+              <div style={{ fontSize: 16, color: '#6b7280' }}>{t('products_loading')}</div>
             </div>
           ) : (
             <>
               {!isLoading && filteredItems.length === 0 && (
                 <div style={{ textAlign: 'center', padding: '40px 0' }}>
                   <div style={{ fontSize: 16, color: '#6b7280' }}>
-                    Товары не найдены
+                    {t('products_empty')}
                   </div>
                 </div>
               )}
@@ -353,6 +357,9 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
               {!isLoading && filteredItems.length > 0 && (
                 <CatalogGrid 
                   products={pageItems} 
+                  editorial={editorial}
+                  lang={lang}
+                  addLabel={t('add_to_cart')}
                   onAdd={(id, title, price) => { add({ productId: id, title, price }); }} 
                 />
               )}
@@ -367,6 +374,7 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
                 marginTop: 32 
               }}>
                 <button 
+                  aria-label={t('previous_page')}
                   onClick={() => setPage(Math.max(1, page - 1))}
                   disabled={page === 1}
                   style={{
@@ -383,10 +391,11 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
                 </button>
                 
                 <span style={{ fontSize: 14, color: '#6b7280' }}>
-                  Стр. {page} из {totalPages}
+                  {t('page_short')} {page} {t('page_of')} {totalPages}
                 </span>
                 
                 <button 
+                  aria-label={t('next_page')}
                   onClick={() => setPage(Math.min(totalPages, page + 1))}
                   disabled={page === totalPages}
                   style={{
@@ -412,14 +421,14 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
                     fontSize: 14
                   }}
                 >
-                  <option value={12}>На странице: 12</option>
-                  <option value={24}>На странице: 24</option>
-                  <option value={48}>На странице: 48</option>
+                  <option value={12}>{t('page_size')}: 12</option>
+                  <option value={24}>{t('page_size')}: 24</option>
+                  <option value={48}>{t('page_size')}: 48</option>
                 </select>
               </div>
             </>
           )}
-        </main>
+        </div>
       </div>
     </div>
   );

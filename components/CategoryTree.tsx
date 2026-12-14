@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import type { Category } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 interface CategoryTreeProps {
   categories: Category[];
@@ -16,6 +17,7 @@ const CategoryTree: React.FC<CategoryTreeProps> = ({
   style 
 }) => {
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
+  const { t } = useI18n();
 
   // Автоматически раскрываем категории, которые содержат активную категорию
   useEffect(() => {
@@ -100,6 +102,9 @@ const CategoryTree: React.FC<CategoryTreeProps> = ({
         }}>
           {hasChildren && (
             <button
+              type="button"
+              aria-label={category.title}
+              aria-expanded={isExpanded}
               onClick={() => toggleExpanded(category.id)}
               style={{
                 background: 'none',
@@ -150,7 +155,7 @@ const CategoryTree: React.FC<CategoryTreeProps> = ({
         color: '#111827',
         padding: '0 12px'
       }}>
-        Категории
+        {t('categories')}
       </h3>
       
       <div style={{ maxHeight: 400, overflowY: 'auto' }}>

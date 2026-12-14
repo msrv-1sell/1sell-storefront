@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getCatalogFacets, getCatalogCategories, Facets, FacetBucket, Category } from '../lib/api';
 import CategoryTree from './CategoryTree';
+import { useI18n } from '../lib/i18n';
 
 interface SidebarFiltersProps {
   category?: string;
@@ -31,6 +32,7 @@ const SidebarFilters: React.FC<SidebarFiltersProps> = ({
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<Record<string, string[]>>(initialFilters);
+  const { t, lang } = useI18n();
 
   // Синхронизируем локальное состояние фильтров с внешними
   useEffect(() => {
@@ -106,17 +108,7 @@ const SidebarFilters: React.FC<SidebarFiltersProps> = ({
   };
 
   const renderFacetFilter = (facetName: string, values: FacetBucket[]) => {
-    const facetLabels: { [key: string]: string } = {
-      color: 'Цвет',
-      size: 'Размер',
-      brand: 'Бренд',
-      category: 'Категория',
-      price: 'Цена',
-      material: 'Материал',
-      gender: 'Пол'
-    };
-
-    const label = facetLabels[facetName] || facetName;
+    const label = t(facetName);
 
     return (
       <div key={facetName} style={{ marginBottom: 24 }}>
@@ -138,7 +130,7 @@ const SidebarFilters: React.FC<SidebarFiltersProps> = ({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {values.slice(0, 10).map((facetBucket) => {
             const isChecked = filters[facetName]?.includes(facetBucket.value_slug) || false;
-            const displayLabel = facetBucket.value_label_ru || facetBucket.value_slug;
+            const displayLabel = (lang === 'ru' && facetBucket.value_label_ru) || facetBucket.value_slug;
             
             return (
               <label 
@@ -175,7 +167,7 @@ const SidebarFilters: React.FC<SidebarFiltersProps> = ({
           })}
           {values.length > 10 && (
             <div style={{ fontSize: 12, color: '#6b7280', padding: '4px 0' }}>
-              +{values.length - 10} еще
+              +{values.length - 10}
             </div>
           )}
         </div>
@@ -188,21 +180,12 @@ const SidebarFilters: React.FC<SidebarFiltersProps> = ({
   if (loading) {
     return (
       <div className={`sf-sidebar-filters ${className}`} style={{ ...style }}>
-        <div style={{ fontSize: 14, color: '#6b7280' }}>Загрузка фильтров...</div>
+        <div style={{ fontSize: 14, color: '#6b7280' }}>{t('filters_loading')}</div>
       </div>
     );
   }
 
-  if (!facets || Object.keys(facets.facets).length === 0) {
-    return (
-      <div className={`sf-sidebar-filters ${className}`} style={{ ...style }}>
-        <div style={{ fontSize: 14, color: '#6b7280' }}>
-          {category ? `Фильтры для категории "${category}" не найдены` : 'Фильтры не найдены'}
-        </div>
-      </div>
-    );
-  }
-
+  const facetEntries = Object.entries(facets?.facets ?? {}).filter(([name]) => name !== 'category');
   return (
     <div className={`sf-sidebar-filters ${className}`} style={{ ...style }}>
       {/* Дерево категорий */}
@@ -218,7 +201,7 @@ const SidebarFilters: React.FC<SidebarFiltersProps> = ({
 
       <div style={{ marginBottom: 16 }}>
         <h2 style={{ fontSize: 18, fontWeight: 600, marginBottom: 8, color: '#111827' }}>
-          Фильтры
+          {t('filters')}
         </h2>
         {hasActiveFilters && (
           <button
@@ -232,16 +215,14 @@ const SidebarFilters: React.FC<SidebarFiltersProps> = ({
               textDecoration: 'underline'
             }}
           >
-            Очистить все
+            {t('clear_filters')}
           </button>
         )}
       </div>
       
-      {facets && Object.entries(facets.facets)
-        .filter(([facetName]) => facetName !== 'category') // Исключаем категории из фасетов
-        .map(([facetName, values]) => 
-          renderFacetFilter(facetName, values)
-        )}
+      {facetEntries.length
+        ? facetEntries.map(([name, values]) => renderFacetFilter(name, values))
+        : <p>{t('filters_empty')}</p>}
     </div>
   );
 };

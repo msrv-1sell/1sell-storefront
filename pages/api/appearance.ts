@@ -1,4 +1,5 @@
 import { withStore } from '../../lib/server/store-api';
+import { publicAppearanceSchema } from '../../lib/store-appearance';
 
 export default withStore(async (req, res, store) => {
   if (req.method !== 'GET') {
@@ -10,7 +11,7 @@ export default withStore(async (req, res, store) => {
     const upstream = await store.fetchCore(`${base.replace(/\/$/, '')}/meta/appearance`, {
       signal: AbortSignal.timeout(3500),
     });
-    if (upstream.ok) return res.json(await upstream.json());
+    if (upstream.ok) return res.json(publicAppearanceSchema.parse(await upstream.json()));
   } catch {
     return res.status(503).json({ error: 'Storefront appearance unavailable' });
   }

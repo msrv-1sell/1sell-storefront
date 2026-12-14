@@ -1,5 +1,6 @@
 import React from 'react';
 import { FacetBucket } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 interface ActiveFiltersProps {
   filters: Record<string, string[]>;
@@ -16,20 +17,12 @@ const ActiveFilters: React.FC<ActiveFiltersProps> = ({
   onClearAll,
   className = ''
 }) => {
-  const facetLabels: { [key: string]: string } = {
-    color: 'Цвет',
-    size: 'Размер',
-    brand: 'Бренд',
-    category: 'Категория',
-    price: 'Цена',
-    material: 'Материал',
-    gender: 'Пол'
-  };
+  const { t, lang } = useI18n();
 
   const getDisplayLabel = (facetName: string, valueSlug: string): string => {
     if (facets && facets[facetName]) {
       const bucket = facets[facetName].find(b => b.value_slug === valueSlug);
-      if (bucket && bucket.value_label_ru) {
+      if (lang === 'ru' && bucket?.value_label_ru) {
         return bucket.value_label_ru;
       }
     }
@@ -62,7 +55,7 @@ const ActiveFilters: React.FC<ActiveFiltersProps> = ({
           margin: 0, 
           color: '#111827' 
         }}>
-          Активные фильтры ({activeFiltersCount})
+          {t('active_filters')} ({activeFiltersCount})
         </h3>
         <button
           onClick={onClearAll}
@@ -75,7 +68,7 @@ const ActiveFilters: React.FC<ActiveFiltersProps> = ({
             textDecoration: 'underline'
           }}
         >
-          Очистить все
+          {t('clear_filters')}
         </button>
       </div>
       
@@ -101,7 +94,7 @@ const ActiveFilters: React.FC<ActiveFiltersProps> = ({
               }}
             >
               <span style={{ fontWeight: 500 }}>
-                {facetLabels[facetName] || facetName}:
+                {t(facetName)}:
               </span>
               <span>{getDisplayLabel(facetName, valueSlug)}</span>
               <button
@@ -121,7 +114,7 @@ const ActiveFilters: React.FC<ActiveFiltersProps> = ({
                   alignItems: 'center',
                   justifyContent: 'center'
                 }}
-                title="Удалить фильтр"
+                aria-label={`${t('remove_filter')}: ${getDisplayLabel(facetName, valueSlug)}`}
               >
                 ×
               </button>

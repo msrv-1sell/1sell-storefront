@@ -369,6 +369,13 @@ export interface paths {
      */
     post: operations["cancelUnpaidStorefrontOrder"];
   };
+  "/seller/shops/{tenant_id}/appearance/storefronts": {
+    /**
+     * Получить каталог витрин для редактора оформления
+     * @description Требуется сессия продавца с правом appearance.read для указанного магазина. Допустим выбор встроенных и общественных шаблонов appearance-v1. Коммерческие карточки и отдельные приложения доступны для просмотра.
+     */
+    get: operations["listSellerStorefronts"];
+  };
   "/seller/shops/{tenant_id}/synchronizations/detail": {
     /**
      * Получить наблюдения маркетплейса по заказу или SKU
@@ -602,6 +609,58 @@ export type webhooks = Record<string, never>;
 
 export interface components {
   schemas: {
+    /** @description Оформление витрины. Поля storefront_id и storefront_version передаются вместе, обеими строками или обеими null. Старые записи могут не содержать этих полей. */
+    Appearance: ({
+      /** @enum {string} */
+      theme?: "classic" | "soft";
+      accent?: string;
+      brand?: string | null;
+      headline?: string | null;
+      description?: string | null;
+      logo_url?: string | null;
+      cover_url?: string | null;
+      navigation?: ({
+          /** @enum {string} */
+          target: "home" | "catalog" | "account";
+          label: string;
+        })[];
+      storefront_id?: string | null;
+      storefront_version?: string | null;
+    }) | null;
+    StorefrontCatalog: {
+      /** @enum {integer} */
+      schema_version: 1;
+      items: components["schemas"]["StorefrontCard"][];
+    };
+    StorefrontCard: {
+      id: string;
+      version: string;
+      publisher: string;
+      name: components["schemas"]["StorefrontTranslations"];
+      description: components["schemas"]["StorefrontTranslations"];
+      /** @description Коды ISO 3166-1 alpha-2. Пустой список означает все страны. */
+      countries: string[];
+      languages: string[];
+      license: string;
+      /** @enum {string} */
+      kind: "template" | "standalone";
+      /** @enum {string} */
+      distribution: "builtin" | "community" | "commercial";
+      /** @example appearance-v1 */
+      compatibility: string;
+      /** @description Для шаблона задано, для самостоятельного приложения равно null. */
+      preset: ({
+        /** @enum {string} */
+        theme: "classic" | "soft";
+        accent: string;
+        /** @enum {string} */
+        layout: "standard" | "editorial";
+      }) | null;
+    };
+    StorefrontTranslations: {
+      ru: string;
+      en: string;
+    };
     AiUsageTotals: {
       /** @description Токены модели по завершённым событиям */
       tokens: string;
@@ -2244,22 +2303,12 @@ export interface operations {
           "application/json": {
             /** Format: uuid */
             version: string | null;
-            /** @description Null indicates the standard storefront appearance. */
-            settings: ({
-              /** @enum {string} */
-              theme?: "classic" | "soft";
-              accent?: string;
-              brand?: string | null;
-              headline?: string | null;
-              description?: string | null;
-              logo_url?: string | null;
-              cover_url?: string | null;
-              navigation?: ({
-                  /** @enum {string} */
-                  target: "home" | "catalog" | "account";
-                  label: string;
-                })[];
-            }) | null;
+            settings: components["schemas"]["Appearance"];
+            /**
+             * @description Core derives the layout from the published template. Unknown or unavailable templates use standard.
+             * @enum {string}
+             */
+            layout: "standard" | "editorial";
           };
         };
       };
@@ -3936,6 +3985,41 @@ export interface operations {
       };
       /** @description Текущее состояние заказа или оплаты не позволяет его отменить. */
       409: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить каталог витрин для редактора оформления
+   * @description Требуется сессия продавца с правом appearance.read для указанного магазина. Допустим выбор встроенных и общественных шаблонов appearance-v1. Коммерческие карточки и отдельные приложения доступны для просмотра.
+   */
+  listSellerStorefronts: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    responses: {
+      /** @description Проверенный снимок каталога в поставке Core */
+      200: {
+        content: {
+          "application/json": components["schemas"]["StorefrontCatalog"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права чтения оформления магазина */
+      403: {
+        content: never;
+      };
+      /** @description Некорректный идентификатор магазина */
+      422: {
+        content: never;
+      };
+      /** @description Снимок каталога недоступен */
+      503: {
         content: never;
       };
     };

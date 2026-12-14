@@ -1,115 +1,70 @@
-import React from "react";
 import type { Product } from "../lib/api";
-import SafeImage from "./Image";
 import { getProductCategoryDisplay } from "../lib/category-utils";
+import { storefrontMediaPath } from "../lib/store-appearance";
+import SafeImage from "./Image";
 
 type Props = {
   products: Product[];
   onAddToCart?: (product: Product) => void;
   onAdd?: (productId: string, title: string, price?: number) => void;
   isLoading?: boolean;
+  editorial?: boolean;
+  lang?: 'ru' | 'en';
+  addLabel?: string;
 };
 
-export default function CatalogGrid({ products, onAddToCart, onAdd, isLoading }: Props) {
-  // Функция для обработки добавления в корзину
-  const handleAddToCart = (product: Product) => {
-    if (onAddToCart) {
-      onAddToCart(product);
-    } else if (onAdd) {
-      const id = (product as any).id || (product as any).external_id || "";
-      const title = (product as any).title || "";
-      const priceAmount = product.min_price?.amount;
-      onAdd(id, title, priceAmount);
-    }
-  };
+export default function CatalogGrid({
+  products, onAddToCart, onAdd, isLoading, editorial = false, lang = 'ru', addLabel = 'В корзину',
+}: Props) {
+  function handleAddToCart(product: Product, id: string) {
+    if (onAddToCart) onAddToCart(product);
+    else onAdd?.(id, product.title, product.min_price?.amount);
+  }
 
   if (isLoading) {
-    return (
-      <div style={{ textAlign: 'center', padding: 40 }}>
-        <div>Загрузка товаров...</div>
-      </div>
-    );
+    return <div style={{ textAlign: 'center', padding: 40 }}>{lang === 'en' ? 'Loading products…' : 'Загрузка товаров…'}</div>;
   }
 
   return (
-        <ul className="catalog-products">
-      {products.map((p) => {
-        const id = (p as any).id || (p as any).external_id || "";
-        // Приоритет: primary_image_url > первое изображение из массива images
-        const primaryImage = p.primary_image_url || (Array.isArray(p.images) ? p.images[0] : undefined);
-        const minPrice = p.min_price;
-        const priceAmount = minPrice?.amount;
-        const currency = minPrice?.currency || 'RUB';
+    <ul className="catalog-products">
+      {products.map(product => {
+        const id = product.id || product.external_id || '';
+        const media = product.primary_image_url || product.images?.[0];
+        const sameOrigin = typeof window !== 'undefined' && media?.startsWith(window.location.origin + '/media/')
+          ? media.slice(window.location.origin.length) : media;
+        const src = editorial ? storefrontMediaPath(sameOrigin) ?? undefined : media;
+        const amount = product.min_price?.amount;
+        const currency = product.min_price?.currency || 'RUB';
+        const price = typeof amount === 'number' ? `${amount.toLocaleString(lang === 'en' ? 'en-US' : 'ru-RU')} ${currency}` : null;
+        const category = getProductCategoryDisplay(product);
 
         return (
-              <li key={id} style={{ 
-                border: "1px solid #e5e7eb", 
-                borderRadius: 12, 
-                padding: 16,
-                backgroundColor: '#fff',
-                transition: 'box-shadow 0.2s',
-                cursor: 'pointer'
-              }}
-              onMouseEnter={(e) => e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.1)'}
-              onMouseLeave={(e) => e.currentTarget.style.boxShadow = 'none'}
-              >
-                <a href={`/product/${id}`} style={{ textDecoration: "none", color: "inherit" }}>
-                  <div style={{ marginBottom: 12 }}>
-                    <SafeImage 
-                      src={primaryImage} 
-                      alt={(p as any).title} 
-                      width={248} 
-                      height={180}
-                      style={{ borderRadius: 8, width: '100%', height: 180, objectFit: 'cover' }}
-                    />
-                  </div>
-                  <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 16, lineHeight: 1.4 }}>
-                    {(p as any).title}
-                  </div>
-                  {(p as any).brand && (
-                    <div style={{ color: "#6b7280", fontSize: 14, marginBottom: 4 }}>
-                      {(p as any).brand}
-                    </div>
-                  )}
-                  {/* Отображаем категорию товара */}
-                  {getProductCategoryDisplay(p) && (
-                    <div style={{ color: "#9ca3af", fontSize: 12, marginBottom: 8 }}>
-                      {getProductCategoryDisplay(p)}
-                    </div>
-                  )}
-                  {typeof priceAmount === 'number' && (
-                    <div style={{ color: "#2563eb", fontWeight: 700, fontSize: 18 }}>
-                      {priceAmount.toLocaleString('ru-RU')} {currency}
-                    </div>
-                  )}
-                </a>
-                <div style={{ marginTop: 12 }}>
-                  <button 
-                    onClick={() => handleAddToCart(p)}
-                    style={{
-                      width: '100%',
-                      padding: '12px 16px',
-                      backgroundColor: '#2563eb',
-                      color: 'white',
-                      border: 'none',
-                      borderRadius: 8,
-                      fontSize: 14,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      transition: 'background-color 0.2s'
-                    }}
-                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#1d4ed8'}
-                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = '#2563eb'}
-                  >
-                    В корзину
-                    {typeof priceAmount === 'number' && ` — ${priceAmount.toLocaleString('ru-RU')} ${currency}`}
-                  </button>
-                </div>
-              </li>
+          <li key={id} className="catalog-product">
+            <a href={`/product/${encodeURIComponent(id)}`} className="catalog-product-link" aria-label={product.title}>
+              <div className="catalog-product-media">
+                <SafeImage
+                  key={src}
+                  src={src}
+                  alt=""
+                  width={248}
+                  height={180}
+                  style={{ borderRadius: 8, width: '100%', height: '100%', objectFit: 'cover' }}
+                  imageStyle={editorial ? { width: '100%', height: '100%', objectFit: 'contain' } : undefined}
+                />
+              </div>
+              <div className="catalog-product-title">{product.title}</div>
+              {product.brand && <div className="catalog-product-brand">{product.brand}</div>}
+              {category && <div className="catalog-product-category">{category}</div>}
+              {price && <div className="catalog-product-price">{price}</div>}
+            </a>
+            <div className="catalog-product-actions">
+              <button type="button" onClick={() => handleAddToCart(product, id)}>
+                {addLabel}{price && ` — ${price}`}
+              </button>
+            </div>
+          </li>
         );
       })}
     </ul>
   );
 }
-
-

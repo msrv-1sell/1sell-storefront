@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 
-VERSION = "0.1.41"
+VERSION = "0.1.42"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "lib/generated/core.d.ts"
@@ -16,6 +16,7 @@ SELLER = "/seller/shops/{tenant_id}"
 SELLER_PROVIDERS = SELLER + "/checkout-providers"
 SELLER_PROVIDER = SELLER_PROVIDERS + "/{provider}"
 SELLER_SHIPMENT = SELLER + "/orders/shipment"
+STOREFRONT_CATALOG = SELLER + "/appearance/storefronts"
 RETRIES = SELLER + "/assistant/sync-retries"
 MARKETPLACE_CHANNELS = {"ozon", "ozon-sandbox", "wildberries", "wildberries-sandbox",
                         "yandex-market", "yandex-market-test"}
@@ -27,6 +28,8 @@ OPERATIONS = {
     "/agent-checkout/quotes/{quote_id}/purchase": ("get", "post"),
     "/account/orders": ("get",),
     "/checkout/providers": ("get",),
+    "/meta/appearance": ("get",),
+    STOREFRONT_CATALOG: ("get",),
     "/checkout/shipping/quote": ("post",),
     "/orders": ("post",),
     "/integrations/orders": ("get",),
@@ -176,6 +179,44 @@ def validate_operations(document):
     def parameters(path, method, location):
         items = paths[path].get("parameters", []) + paths[path][method].get("parameters", [])
         return {detail["name"]: detail for item in items if (detail := internal(item)).get("in") == location}
+
+    layout_values = ["standard", "editorial"]
+    public_appearance_path = "/meta/appearance"
+    constraints(paths[public_appearance_path]["get"], "Public appearance", security=[])
+    appearance, required = schema_fields(response(public_appearance_path))
+    expect(set(appearance) == required == {"version", "settings", "layout"}, "Invalid public appearance shape")
+    constraints(appearance["layout"], "Published layout", type="string", enum=layout_values)
+    constraints(appearance["version"], "Appearance revision", type="string", nullable=True)
+    settings_model = internal(appearance["settings"])
+    constraints(settings_model, "Appearance settings", type="object", nullable=True)
+    settings, required = schema_fields(settings_model)
+    expect("layout" not in settings, "Layout must be derived by Core outside the appearance settings")
+    template = {"storefront_id", "storefront_version"}
+    expect(template <= settings.keys() and template.isdisjoint(required), "Legacy settings must allow no template pair")
+    for field in template:
+        constraints(settings[field], field, type="string", nullable=True)
+
+    catalog_operation = paths[STOREFRONT_CATALOG]["get"]
+    constraints(catalog_operation, "Seller storefront catalog", security=[{"buyerBearer": []}])
+    responses(catalog_operation, "Seller storefront catalog", "200", "401", "403", "503")
+    catalog_model = internal(response(STOREFRONT_CATALOG))
+    constraints(catalog_model, "Storefront catalog", additionalProperties=False)
+    catalog, required = schema_fields(catalog_model)
+    expect(set(catalog) == required == {"schema_version", "items"}, "Invalid storefront catalog shape")
+    constraints(catalog["schema_version"], "Storefront catalog version", type="integer", enum=[1])
+    card_model = internal(catalog["items"]["items"])
+    constraints(card_model, "Storefront card", additionalProperties=False)
+    card, required = schema_fields(card_model)
+    expect(set(card) == required == {
+        "id", "version", "publisher", "name", "description", "countries", "languages", "license",
+        "kind", "distribution", "compatibility", "preset",
+    }, "Invalid storefront card shape")
+    constraints(card["kind"], "Storefront kind", enum=["template", "standalone"])
+    constraints(card["distribution"], "Storefront distribution", enum=["builtin", "community", "commercial"])
+    constraints(card["preset"], "Storefront preset", nullable=True, additionalProperties=False)
+    preset, required = schema_fields(card["preset"])
+    expect(set(preset) == required == {"theme", "accent", "layout"}, "Invalid storefront preset shape")
+    constraints(preset["layout"], "Preset layout", type="string", enum=layout_values)
 
     providers_path = "/checkout/providers"
     quote_path = "/checkout/shipping/quote"

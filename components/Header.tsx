@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useCart } from '../lib/cart_context';
 import { formatSaleAmount } from '../lib/sale-terms';
+import { useI18n } from '../lib/i18n';
 import { getSession, setSession as persistSession, Session, sessionEventName } from '../lib/session';
 import UserProfile from './UserProfile';
 import { AppearanceNavigation, useStoreAppearance } from './StoreAppearance';
@@ -18,6 +19,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
   const router = useRouter();
   const { cart } = useCart();
   const appearance = useStoreAppearance();
+  const { t, lang } = useI18n();
 
   const updateSession = useCallback(() => {
     setSessionState(getSession());
@@ -110,7 +112,8 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Поиск по сайту"
+              placeholder={t('search_site')}
+              aria-label={t('search_site')}
               style={{
                 width: '100%',
                 padding: '12px 44px 12px 16px',
@@ -125,6 +128,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
             />
             <button
               type="submit"
+              aria-label={t('search')}
               style={{
                 position: 'absolute',
                 right: 8,
@@ -157,7 +161,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
             backgroundColor: itemCount > 0 ? '#f3f4f6' : 'transparent',
             transition: 'background-color 0.2s'
           }}>
-            <span>Корзина</span>
+            <span>{t('cart')}</span>
             {itemCount > 0 && (
               <div style={{
                 display: 'flex',
@@ -167,7 +171,9 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
                 lineHeight: 1.2
               }}>
                 <span style={{ fontWeight: 600, color: '#2563eb' }}>
-                  {itemCount} {itemCount === 1 ? 'товар' : itemCount < 5 ? 'товара' : 'товаров'}
+                  {itemCount} {lang === 'en'
+                    ? (itemCount === 1 ? 'item' : 'items')
+                    : (itemCount === 1 ? 'товар' : itemCount < 5 ? 'товара' : 'товаров')}
                 </span>
                 <span style={{ color: '#6b7280' }}>
                   {formatSaleAmount(totalSum)}
@@ -188,7 +194,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
               backgroundColor: '#f3f4f6',
               transition: 'background-color 0.2s'
             }}>
-              Войти
+              {t('sign_in')}
             </Link>
           )}
         </nav>
