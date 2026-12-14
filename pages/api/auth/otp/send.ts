@@ -29,17 +29,12 @@ export default withStore(async (req, res, store) => {
       body: JSON.stringify({ email })
     })
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
-      return res.status(response.status).json({ 
-        error: errorData.message || 'Failed to send OTP' 
-      })
-    }
+    if (!response.ok) return res.status(response.status).json({ error: 'otp_send_rejected' })
 
     const data = await response.json()
     res.status(200).json(data)
-  } catch (error) {
-    console.error('OTP send error:', error)
+  } catch {
+    console.error('auth.otp_send.upstream_failed')
     res.status(500).json({ error: 'Failed to send OTP' })
   }
 })

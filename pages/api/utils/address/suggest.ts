@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../../../lib/server/proxy-response'
 import { withStore } from '../../../../lib/server/store-api'
 
 export default withStore(async (req, res, store) => {
@@ -47,15 +48,7 @@ export default withStore(async (req, res, store) => {
 
     const text = await response.text()
     
-    if (!response.ok) {
-      // Пробрасываем ошибки от Core API
-      try {
-        const error = JSON.parse(text)
-        return res.json(error)
-      } catch {
-        return res.status(response.status).json({ error: text || 'Request failed' })
-      }
-    }
+    if (response.status >= 400) return sendProxyResponse(res, response.status, text)
 
     res.setHeader('Content-Type', 'application/json')
     res.end(text)

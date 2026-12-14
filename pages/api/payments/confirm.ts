@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../../lib/server/proxy-response'
 import type { NextApiRequest, NextApiResponse } from "next";
 
 // Proxy to Core API: POST /payments/confirm
@@ -17,11 +18,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       body: JSON.stringify(req.body || {}),
     });
     const text = await upstream.text();
+    if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
     res.status(upstream.status);
     res.setHeader("content-type", upstream.headers.get("content-type") || "application/json");
     res.send(text);
-  } catch (e: any) {
-    res.status(502).json({ error: "Bad Gateway", message: String(e?.message || e) });
+  } catch {
+    console.error('payments.confirm.upstream_failed');
+    res.status(502).json({ error: 'upstream_failed' });
   }
 }
 

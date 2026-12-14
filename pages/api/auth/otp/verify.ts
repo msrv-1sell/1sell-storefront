@@ -30,20 +30,9 @@ export default withStore(async (req, res, store) => {
       body: JSON.stringify({ email, code: otp })
     })
 
+    if (!response.ok) return res.status(response.status).json({ error: 'Invalid or expired OTP' })
     const responseText = await response.text()
-    let data: any = {}
-    
-    try {
-      data = JSON.parse(responseText)
-    } catch {
-      data = { status: responseText }
-    }
-
-    if (!response.ok) {
-      return res.status(response.status).json({ 
-        error: data.message || data.error || 'Invalid or expired OTP' 
-      })
-    }
+    const data = responseText === 'invalid' ? { status: 'invalid' } : JSON.parse(responseText)
 
     // Проверяем статус ответа - если status === "invalid", это ошибка
     if (data.status === 'invalid') {
@@ -81,8 +70,8 @@ export default withStore(async (req, res, store) => {
       },
       ...data
     })
-  } catch (error) {
-    console.error('OTP verify error:', error)
+  } catch {
+    console.error('auth.otp_verify.upstream_failed')
     res.status(500).json({ error: 'Failed to verify OTP' })
   }
 })

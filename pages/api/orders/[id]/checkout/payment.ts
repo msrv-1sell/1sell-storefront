@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../../../../lib/server/proxy-response'
 import { guestOrderSessionHeader, readGuestOrderSession, validOrderId } from '../../../../../lib/server/guest-order-session'
 import { withStore } from '../../../../../lib/server/store-api'
 
@@ -22,7 +23,9 @@ export default withStore(async (req, res, store) => {
     const url = new URL(`orders/${encodeURIComponent(id)}/checkout/payment`, base.endsWith('/') ? base : base + '/')
     const upstream = await store.fetchCore(url.toString(), { method: req.method, headers, cache: 'no-store' })
     res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json')
-    return res.status(upstream.status).send(await upstream.text())
+    const text = await upstream.text()
+    if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
+    return res.status(upstream.status).send(text)
   } catch {
     return res.status(502).json({ error: 'Core API unavailable' })
   }

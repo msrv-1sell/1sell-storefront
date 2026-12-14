@@ -29,13 +29,8 @@ export default withStore(async (req, res, store) => {
     const data = await upstream.json();
     res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=1800');
     res.status(200).json(data);
-  } catch (error) {
-    console.error('Categories API error:', error);
-    
-    // В продакшене возвращаем ошибку, если Core API недоступен
-    res.status(503).json({ 
-      error: 'Catalog service unavailable',
-      message: 'Unable to fetch categories from core API'
-    });
+  } catch {
+    console.error('catalog.categories.upstream_failed');
+    return res.status(503).json({ error: 'upstream_failed' });
   }
 }, { publicData: true })

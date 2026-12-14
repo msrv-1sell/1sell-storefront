@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../../lib/server/proxy-response'
 import type { NextApiRequest, NextApiResponse } from 'next'
 
 // Proxy to Core API: GET /payments/status?id=... and POST /payments/status
@@ -12,6 +13,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       if (id) url.searchParams.set('id', id)
       const upstream = await fetch(url.toString(), { headers: { accept: 'application/json' } })
       const text = await upstream.text()
+      if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
       res.status(upstream.status)
       res.setHeader('content-type', upstream.headers.get('content-type') || 'application/json')
       return res.send(text)
@@ -20,14 +22,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const url = new URL('payments/status', coreBase)
       const upstream = await fetch(url.toString(), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(req.body || {}) })
       const text = await upstream.text()
+      if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
       res.status(upstream.status)
       res.setHeader('content-type', upstream.headers.get('content-type') || 'application/json')
       return res.send(text)
     }
     res.setHeader('Allow', 'GET, POST')
     return res.status(405).json({ error: 'Method Not Allowed' })
-  } catch (e: any) {
-    return res.status(502).json({ error: 'Bad Gateway', message: String(e?.message || e) })
+  } catch {
+    console.error('payments.status.upstream_failed');
+    return res.status(502).json({ error: 'upstream_failed' })
   }
 }
 

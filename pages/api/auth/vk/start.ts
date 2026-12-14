@@ -13,12 +13,7 @@ export default withStore(async (req, res, store) => {
       body: JSON.stringify({ return_url: returnUrl })
     })
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
-      return res.status(response.status).json({ 
-        error: errorData.message || 'Failed to start VK OAuth' 
-      })
-    }
+    if (!response.ok) return res.status(response.status).json({ error: 'oauth_start_rejected' })
 
     const data = await response.json()
     
@@ -27,8 +22,8 @@ export default withStore(async (req, res, store) => {
     } else {
       res.status(400).json({ error: 'No redirect URL received from Core API' })
     }
-  } catch (error) {
-    console.error('VK OAuth start error:', error)
+  } catch {
+    console.error('auth.vk_start.upstream_failed')
     res.status(500).json({ error: 'Internal server error' })
   }
 })

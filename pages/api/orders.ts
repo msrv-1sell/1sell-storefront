@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../lib/server/proxy-response'
 import { guestOrderSessionHeader, readGuestOrderSession, saveGuestOrderSession, validOrderId } from '../../lib/server/guest-order-session'
 import { withStore } from '../../lib/server/store-api'
 import { acceptsTerms, storeSaleTerms } from "../../lib/server/sale-terms";
@@ -6,7 +7,6 @@ export default withStore(async (req, res, store) => {
   const policy = req.method === "POST" ? await storeSaleTerms(store) : null;
   const base = store.coreBase(policy?.required ? "http://localhost:8080/api/v1/" : "http://localhost:8080/");
   const coreBase = base.endsWith("/") ? base : base + "/";
-  const url = new URL("orders", coreBase); // preserve base path (/api/v1/)
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
   if (store.hostname && req.headers.authorization) headers.authorization = req.headers.authorization;
   const containsRecipientData = req.method === "POST" && req.body &&
@@ -37,6 +37,7 @@ export default withStore(async (req, res, store) => {
     }
   }
   try {
+    const url = new URL("orders", coreBase);
     const upstream = await store.fetchCore(url.toString(), {
       method: req.method,
       headers,
@@ -46,6 +47,7 @@ export default withStore(async (req, res, store) => {
       return res.status(upstream.status).json({ error: "order_create_rejected" });
     }
     const text = await upstream.text();
+    if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
     res.status(upstream.status);
     res.setHeader("content-type", upstream.headers.get("content-type") || "application/json");
     if (upstream.ok && store.hostname && req.method === "POST") {
@@ -64,8 +66,9 @@ export default withStore(async (req, res, store) => {
     const watermark = upstream.headers.get("x-next-updated-since");
     if (watermark) res.setHeader("x-next-updated-since", watermark);
     res.send(text);
-  } catch (e: any) {
+  } catch {
+    console.error('orders.upstream_failed');
     if (containsRecipientData) return res.status(502).json({ error: "order_create_unavailable" });
-    res.status(502).json({ error: "Bad Gateway", message: String(e?.message || e) });
+    res.status(502).json({ error: 'upstream_failed' });
   }
 })

@@ -1,4 +1,5 @@
 import { withStore } from '../../../lib/server/store-api'
+import { sendProxyResponse } from '../../../lib/server/proxy-response'
 import legacyFetch from 'cross-fetch';
 
 /**
@@ -128,23 +129,9 @@ export default withStore(async (req, res, store) => {
       }
     }
 
-    // Обрабатываем специфичные ошибки согласно acceptance criteria
-    if (status === 401 || status === 403 || status === 409 || status === 422) {
-      try {
-        return res.status(status).json(JSON.parse(text));
-      } catch {
-        return res.status(status).json({ error: `http_${status}`, message: text });
-      }
-    }
-
-    // Для остальных статусов
-    try {
-      return res.status(status).json(JSON.parse(text));
-    } catch {
-      return res.status(status).send(text);
-    }
-  } catch (e) {
-    console.error('Cart API proxy error:', e);
-    return res.status(502).json({ error: 'upstream_failed', message: String(e) });
+    return sendProxyResponse(res, status, text);
+  } catch {
+    console.error('cart.upstream_failed');
+    return res.status(502).json({ error: 'upstream_failed' });
   }
 }, { legacyFetch, guestCart: true })

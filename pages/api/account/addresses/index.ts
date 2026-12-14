@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../../../lib/server/proxy-response'
 import { withStore, type StoreApi } from '../../../../lib/server/store-api'
 import type { NextApiRequest, NextApiResponse } from 'next'
 
@@ -46,12 +47,13 @@ const forward = async (
     })
 
     const text = await response.text()
+    if (response.status >= 400) return sendProxyResponse(res, response.status, text)
     res.status(response.status)
     const contentType = response.headers.get('content-type') || 'application/json'
     res.setHeader('content-type', contentType)
     res.send(text)
-  } catch (error) {
-    console.error('Core API addresses proxy error:', error)
+  } catch {
+    console.error('account.addresses.upstream_failed')
     res.status(502).json({ error: 'Core API unavailable' })
   }
 }

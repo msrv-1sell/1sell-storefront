@@ -1,3 +1,4 @@
+import { sendProxyResponse } from './proxy-response'
 import type { StoreApi } from './store-api'
 import type { NextApiRequest, NextApiResponse } from 'next'
 
@@ -38,6 +39,7 @@ export async function forwardBuyerRequest(
     const upstream = await buyerCoreRequest(req, store, path, method, query, requestBody)
     if (upstream.status === 204) return res.status(204).end()
     const output = await upstream.text()
+    if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, output)
     if (upstream.ok) {
       const acceptedVersion = upstream.headers.get('X-Sale-Terms-Version')
       if (acceptedVersion) res.setHeader('X-Sale-Terms-Version', acceptedVersion)

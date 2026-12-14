@@ -1,4 +1,5 @@
 import { withStore } from '../../../../lib/server/store-api'
+import { sendProxyResponse } from '../../../../lib/server/proxy-response'
 import legacyFetch from 'cross-fetch';
 
 /**
@@ -77,31 +78,17 @@ export default withStore(async (req, res, store) => {
       res.setHeader('ETag', etag);
     }
 
-    let text = await upstream.text();
-    let status = upstream.status;
+    const text = await upstream.text();
+    const status = upstream.status;
 
     // Если корзина по cart_id отсутствует — очищаем cookie (для PATCH/DELETE не создаём новую)
     if (!store.hostname && status === 404) {
       res.setHeader('Set-Cookie', `cart_id=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`);
     }
 
-    // Обрабатываем специфичные ошибки
-    if (status === 401 || status === 403 || status === 409 || status === 422) {
-      try {
-        return res.status(status).json(JSON.parse(text));
-      } catch {
-        return res.status(status).json({ error: `http_${status}`, message: text });
-      }
-    }
-
-    // Для остальных статусов
-    try {
-      return res.status(status).json(JSON.parse(text));
-    } catch {
-      return res.status(status).send(text);
-    }
-  } catch (e) {
-    console.error('Cart item API proxy error:', e);
-    return res.status(502).json({ error: 'upstream_failed', message: String(e) });
+    return sendProxyResponse(res, status, text);
+  } catch {
+    console.error('cart.item.upstream_failed');
+    return res.status(502).json({ error: 'upstream_failed' });
   }
 }, { legacyFetch, guestCart: true })

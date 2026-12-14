@@ -16,7 +16,7 @@ export default withStore(async (req, res, store) => {
   }
 
   try {
-    const upstream = await store.fetchCore(`${coreBase}catalog/products/${id}`, {
+    const upstream = await store.fetchCore(`${coreBase}catalog/products/${encodeURIComponent(id)}`, {
       headers: { accept: "application/json" }
     });
 
@@ -30,12 +30,8 @@ export default withStore(async (req, res, store) => {
     const data = await upstream.json();
     res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=300');
     res.status(200).json(data);
-  } catch (error) {
-    console.error('Product API error:', error);
-
-    res.status(503).json({
-      error: 'Product service unavailable',
-      message: 'Unable to fetch product from core API'
-    });
+  } catch {
+    console.error('catalog.product.upstream_failed');
+    return res.status(503).json({ error: 'upstream_failed' });
   }
 }, { publicData: true })

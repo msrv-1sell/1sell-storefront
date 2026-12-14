@@ -34,8 +34,8 @@ export default withStore(async (req, res, store) => {
       res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60, stale-while-revalidate=300')
     }
     res.status(200).json(config)
-  } catch (error) {
-    console.error('Meta address-config error:', error)
+  } catch {
+    console.error('meta.address_config.upstream_failed')
     return res.status(503).json({ error: 'Core API unavailable' })
   }
 }, { publicData: true })

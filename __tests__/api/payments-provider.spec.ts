@@ -146,6 +146,6 @@ describe('API /api/payments/provider', () => {
     await providerConfirmHandler(req, res);
 
     expect(res.statusCode).toBe(500);
-    expect(JSON.parse((res as any)._getData())).toEqual({ error: 'upstream_error' });
+    expect(JSON.parse((res as any)._getData())).toEqual({ error: 'http_500' });
   });
 });

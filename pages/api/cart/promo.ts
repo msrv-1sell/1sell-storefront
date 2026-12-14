@@ -1,4 +1,5 @@
 import { withStore } from '../../../lib/server/store-api'
+import { sendProxyResponse } from '../../../lib/server/proxy-response'
 
 export default withStore(async (req, res, store) => {
   if (req.method !== 'POST') {
@@ -21,10 +22,9 @@ export default withStore(async (req, res, store) => {
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(body),
     });
-    const text = await upstream.text();
-    const status = upstream.status;
-    try { return res.status(status).json(JSON.parse(text)); } catch { return res.status(status).send(text); }
-  } catch (e) {
+    return sendProxyResponse(res, upstream.status, await upstream.text());
+  } catch {
+    console.error('cart.promo.upstream_failed');
     return res.status(502).json({ error: 'upstream_failed' });
   }
 })

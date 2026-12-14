@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../../../lib/server/proxy-response'
 import type { NextApiRequest, NextApiResponse } from "next";
 
 type ProviderConfirmPayload = Record<string, unknown> & {
@@ -37,7 +38,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     res.setHeader("content-type", contentType);
 
     if (!upstream.ok) {
-      return res.status(upstream.status).send(text);
+      return sendProxyResponse(res, upstream.status, text);
     }
 
     let data: ProviderConfirmPayload | null = null;
@@ -46,7 +47,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         data = JSON.parse(text) as ProviderConfirmPayload;
       } catch {
         // Если провайдер прислал невалидный JSON, возвращаем ответ как есть.
-        return res.status(upstream.status).send(text);
+        return res.status(502).json({ error: "upstream_failed" });
       }
     }
 
@@ -72,8 +73,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     return res.status(httpStatus).json(payload);
-  } catch (e: any) {
-    return res.status(502).json({ error: "Bad Gateway", message: String(e?.message || e) });
+  } catch {
+    console.error('payments.provider_confirm.upstream_failed');
+    return res.status(502).json({ error: 'upstream_failed' });
   }
 }
 

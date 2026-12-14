@@ -5,7 +5,7 @@ export default withStore(async (req, res, store) => {
     return res.status(405).json({ error: 'Method not allowed' })
   }
 
-  const { email, password, action } = req.body
+  const { email, password, action } = req.body ?? {}
 
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     return res.status(400).json({ error: 'Invalid email' })
@@ -30,27 +30,8 @@ export default withStore(async (req, res, store) => {
           body: JSON.stringify({ email, password })
         })
 
-        if (!loginResponse.ok) {
-          const errorText = await loginResponse.text()
-          let errorData: any = {}
-          try {
-            errorData = errorText ? JSON.parse(errorText) : {}
-          } catch {
-            errorData = { message: errorText }
-          }
-          return res.status(loginResponse.status).json({ 
-            error: errorData.message || 'Login failed' 
-          })
-        }
-
-        const loginText = await loginResponse.text()
-        let loginData: any = {}
-        try {
-          loginData = loginText ? JSON.parse(loginText) : {}
-        } catch {
-          loginData = { message: loginText }
-        }
-        return res.status(loginResponse.status).json(loginData)
+        if (!loginResponse.ok) return res.status(loginResponse.status).json({ error: 'Login failed' })
+        return res.status(loginResponse.status).json(await loginResponse.json())
 
       case 'register':
         if (!password) {
@@ -68,27 +49,8 @@ export default withStore(async (req, res, store) => {
           body: JSON.stringify({ email, password })
         })
 
-        if (!registerResponse.ok) {
-          const errorText = await registerResponse.text()
-          let errorData: any = {}
-          try {
-            errorData = errorText ? JSON.parse(errorText) : {}
-          } catch {
-            errorData = { message: errorText }
-          }
-          return res.status(registerResponse.status).json({ 
-            error: errorData.message || 'Registration failed' 
-          })
-        }
-
-        const registerText = await registerResponse.text()
-        let registerData: any = {}
-        try {
-          registerData = registerText ? JSON.parse(registerText) : {}
-        } catch {
-          registerData = { message: registerText }
-        }
-        return res.status(registerResponse.status).json(registerData)
+        if (!registerResponse.ok) return res.status(registerResponse.status).json({ error: 'Registration failed' })
+        return res.status(registerResponse.status).json(await registerResponse.json())
 
       case 'check_email':
         // Проверяем существование email через Core API
@@ -108,8 +70,8 @@ export default withStore(async (req, res, store) => {
       default:
         return res.status(400).json({ error: 'Invalid action' })
     }
-  } catch (error) {
-    console.error('Password auth error:', error)
+  } catch {
+    console.error('auth.password.upstream_failed')
     return res.status(500).json({ error: 'Internal server error' })
   }
 })

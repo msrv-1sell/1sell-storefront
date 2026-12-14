@@ -29,20 +29,12 @@ export default withStore(async (req, res, store) => {
       body: JSON.stringify({ email, code, new_password: newPassword }),
     })
 
+    if (upstream.status >= 400) return res.status(upstream.status).json({ error: 'password_reset_rejected' })
     const text = await upstream.text()
-
-    if (!text) {
-      return res.status(upstream.status).end()
-    }
-
-    try {
-      const json = JSON.parse(text)
-      return res.status(upstream.status).json(json)
-    } catch {
-      return res.status(upstream.status).send(text)
-    }
-  } catch (error) {
-    console.error('Password reset confirm error:', error)
+    if (!text) return res.status(upstream.status).end()
+    return res.status(upstream.status).json(JSON.parse(text))
+  } catch {
+    console.error('auth.reset_confirm.upstream_failed')
     return res.status(503).json({ error: 'Core API unavailable' })
   }
 })

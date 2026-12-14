@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../../../lib/server/proxy-response'
 import type { NextApiRequest, NextApiResponse } from "next";
 
 // Проксируем создание платежа к Core API: POST /payments/provider/create
@@ -34,17 +35,18 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const contentType = upstream.headers.get("content-type") || "application/json";
     res.setHeader("content-type", contentType);
     if (!upstream.ok) {
-      return res.status(upstream.status).send(text);
+      return sendProxyResponse(res, upstream.status, text);
     }
     try {
       const data = text ? JSON.parse(text) : null;
       return res.status(upstream.status).json(data);
     } catch {
       // На всякий случай возвращаем как есть, если провайдер прислал не-JSON.
-      return res.status(upstream.status).send(text);
+      return res.status(502).json({ error: "upstream_failed" });
     }
-  } catch (e: any) {
-    return res.status(502).json({ error: "Bad Gateway", message: String(e?.message || e) });
+  } catch {
+    console.error('payments.provider_create.upstream_failed');
+    return res.status(502).json({ error: 'upstream_failed' });
   }
 }
 

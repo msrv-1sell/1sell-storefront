@@ -27,8 +27,8 @@ export default withStore(async (req, res, store) => {
     // Кэшируем конфигурацию на 60 секунд
     res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60, stale-while-revalidate=300')
     res.status(200).json(config)
-  } catch (error) {
-    console.error('Meta auth-config error:', error)
+  } catch {
+    console.error('meta.auth_config.upstream_failed')
     return res.status(503).json({ error: 'Core API unavailable' })
   }
 }, { publicData: true })

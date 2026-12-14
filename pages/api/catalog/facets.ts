@@ -29,13 +29,8 @@ export default withStore(async (req, res, store) => {
     const data = await upstream.json();
     res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=300');
     res.status(200).json(data);
-  } catch (error) {
-    console.error('Facets API error:', error);
-    
-    // В продакшене возвращаем ошибку, если Core API недоступен
-    res.status(503).json({ 
-      error: 'Facets service unavailable',
-      message: 'Unable to fetch facets from core API'
-    });
+  } catch {
+    console.error('catalog.facets.upstream_failed');
+    return res.status(503).json({ error: 'upstream_failed' });
   }
 }, { publicData: true })

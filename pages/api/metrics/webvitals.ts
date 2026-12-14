@@ -46,8 +46,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     initSentry();
     forwardWebVitalToSentry(metric);
     return res.status(202).json({ status: "accepted" });
-  } catch (error) {
-    console.error("Не удалось сохранить web-vital", error);
+  } catch {
+    console.error("web_vitals.processing_failed");
     return res.status(500).json({ error: "Не удалось обработать метрику" });
   }
 }

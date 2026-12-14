@@ -8,7 +8,7 @@ export default withStore(async (req, res, store) => {
   // Обрабатываем ошибки OAuth
   if (error) {
     const errorMessage = error as string
-    console.error('Google OAuth error:', errorMessage)
+    console.error('auth.google_callback.provider_rejected')
     
     // Определяем понятное сообщение об ошибке
     let userMessage = 'oauth_error'
@@ -42,7 +42,7 @@ export default withStore(async (req, res, store) => {
     )
     
     if (!result.success) {
-      return res.redirect(`/account?error=${encodeURIComponent(result.error || 'oauth_failed')}`)
+      return res.redirect('/account?error=oauth_failed')
     }
     
     // Создаем URL для редиректа
@@ -53,8 +53,8 @@ export default withStore(async (req, res, store) => {
     )
     
     res.redirect(redirectUrl)
-  } catch (error) {
-    console.error('Google OAuth callback error:', error)
+  } catch {
+    console.error('auth.google_callback.upstream_failed')
     res.redirect('/account?error=oauth_failed')
   }
 })

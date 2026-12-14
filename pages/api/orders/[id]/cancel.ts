@@ -1,3 +1,4 @@
+import { sendProxyResponse } from '../../../../lib/server/proxy-response'
 import { withStore } from '../../../../lib/server/store-api'
 
 /**
@@ -22,9 +23,8 @@ export default withStore(async (req, res, store) => {
   const base =
     store.coreBase('http://localhost:8080/')
   const coreBase = base.endsWith('/') ? base : `${base}/`
-  const url = new URL(`orders/${orderId}/cancel`, coreBase)
-
   try {
+    const url = new URL(`orders/${encodeURIComponent(orderId)}/cancel`, coreBase)
     const headers: HeadersInit = { accept: 'application/json' }
 
     if (req.headers.authorization) {
@@ -43,6 +43,7 @@ export default withStore(async (req, res, store) => {
     })
 
     const text = await upstream.text()
+    if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
     res.status(upstream.status)
 
     const contentType = upstream.headers.get('content-type') || 'application/json'
@@ -58,7 +59,8 @@ export default withStore(async (req, res, store) => {
     }
 
     return res.send(text)
-  } catch (e: any) {
-    return res.status(502).json({ error: 'Bad Gateway', message: String(e?.message || e) })
+  } catch {
+    console.error('orders.cancel.upstream_failed');
+    return res.status(502).json({ error: 'upstream_failed' })
   }
 })

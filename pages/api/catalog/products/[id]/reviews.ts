@@ -10,18 +10,18 @@ export default withStore(async (req, res, store) => {
   const base = store.coreBase("http://localhost:8080/");
   const coreBase = base.endsWith("/") ? base : base + "/";
 
-  const url = new URL(`catalog/products/${id}/reviews`, coreBase);
-
-  // Добавляем параметры запроса
-  const { cursor, limit } = req.query;
-  if (cursor && typeof cursor === 'string') {
-    url.searchParams.set('cursor', cursor);
-  }
-  if (limit && typeof limit === 'string') {
-    url.searchParams.set('limit', limit);
-  }
-
   try {
+    const url = new URL(`catalog/products/${encodeURIComponent(id)}/reviews`, coreBase);
+
+    // Добавляем параметры запроса
+    const { cursor, limit } = req.query;
+    if (cursor && typeof cursor === 'string') {
+      url.searchParams.set('cursor', cursor);
+    }
+    if (limit && typeof limit === 'string') {
+      url.searchParams.set('limit', limit);
+    }
+
     const upstream = await store.fetchCore(url.toString(), {
       headers: { accept: "application/json" }
     });
@@ -39,12 +39,8 @@ export default withStore(async (req, res, store) => {
     // Устанавливаем кэш на 60 секунд согласно требованиям
     res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60, stale-while-revalidate=300');
     res.status(200).json(data);
-  } catch (error) {
-    console.error(`Reviews API error for product ID ${id}:`, error);
-
-    res.status(503).json({
-      error: 'Reviews service unavailable',
-      message: 'Unable to fetch reviews from core API'
-    });
+  } catch {
+    console.error('catalog.product_reviews.upstream_failed');
+    return res.status(503).json({ error: 'upstream_failed' });
   }
 }, { publicData: true })

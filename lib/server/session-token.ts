@@ -89,8 +89,8 @@ async function verifySignature(
     const signature = base64UrlToUint8Array(signatureSegment)
     const data = textEncoder.encode(signingInput)
     return await crypto.subtle.verify('HMAC', key, signature, data)
-  } catch (error) {
-    console.error('Не удалось проверить подпись токена', error)
+  } catch {
+    console.error('session.invalid_signature')
     return false
   }
 }
@@ -112,8 +112,8 @@ export async function validateSessionToken(token: string): Promise<SessionValida
   try {
     // Проверяем структуру токена и декодируем полезную нагрузку
     payload = decodeJwtSegment(payloadSegment)
-  } catch (error) {
-    console.warn('Не удалось декодировать полезную нагрузку JWT', error)
+  } catch {
+    console.warn('session.invalid_payload')
     return { valid: false, reason: 'invalid' }
   }
 

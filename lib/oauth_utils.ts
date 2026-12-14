@@ -56,7 +56,7 @@ export function updateOAuthConfig(config: {
   [key: string]: unknown
 }) {
   if (!config || typeof config !== 'object') {
-    console.warn('Получена некорректная конфигурация OAuth:', config)
+    console.warn('oauth.invalid_config')
     return
   }
 
@@ -70,7 +70,7 @@ export function updateOAuthConfig(config: {
       }
     }
   } else if (config.oauth_providers !== undefined) {
-    console.warn('Поле oauth_providers имеет некорректный формат:', config.oauth_providers)
+    console.warn('oauth.invalid_provider_list')
   }
 
   const providerData: Record<string, Record<string, unknown>> = {}
@@ -163,7 +163,7 @@ export function updateOAuthConfig(config: {
   // Предупреждаем о неизвестных провайдерах
   for (const provider of Array.from(availableProviders)) {
     if (!OAUTH_PROVIDERS[provider]) {
-      console.warn(`Неизвестный OAuth провайдер в конфигурации: ${provider}`)
+      console.warn('oauth.unknown_provider')
       availableProviders.delete(provider)
     }
   }
@@ -242,8 +242,8 @@ export function decodeOAuthState(encodedState: string): OAuthState | null {
   try {
     const decoded = Buffer.from(encodedState, 'base64').toString()
     return JSON.parse(decoded)
-  } catch (error) {
-    console.error('Failed to decode OAuth state:', error)
+  } catch {
+    console.error('oauth.invalid_state')
     return null
   }
 }
@@ -332,8 +332,8 @@ export async function fetchUserData(
       name: data.name || `${provider} User`,
       provider
     }
-  } catch (error) {
-    console.error(`Failed to fetch user data from ${provider}:`, error)
+  } catch {
+    console.error('oauth.user_data_unavailable')
     return null
   }
 }
@@ -388,8 +388,8 @@ export async function handleOAuthCallback(
       user: userData,
       returnUrl: oauthState.returnUrl
     }
-  } catch (error) {
-    console.error(`OAuth callback error for ${provider}:`, error)
+  } catch {
+    console.error('oauth.callback_failed')
     return {
       success: false,
       error: 'Internal server error'
