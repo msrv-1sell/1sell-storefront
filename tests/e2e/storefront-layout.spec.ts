@@ -359,8 +359,9 @@ for (const width of [390, 1440]) {
       description_html: '<p>Опубликованное <strong>описание рюкзака</strong>.</p><iframe src="/private-fixture"></iframe>',
       specifications: { Материал: 'Лён', Объём: '18 л' }, draft_id: privateText,
     }
-    productOffers = [offers[0], { ...offers[1], gallery: [{ kind: 'image', url: '/media/blue.webp', alt: blueAlt }],
-      specifications: { color: 'Синий', size: 'M' }, instruction: privateText },
+    productOffers = [offers[0], { ...offers[1], attributes: { ...offers[1].attributes, Объём: '18 л' },
+      gallery: [{ kind: 'image', url: '/media/blue.webp', alt: blueAlt }],
+      specifications: { color: 'Синий', size: 'M', 'Цвет фурнитуры': 'Никель' }, instruction: privateText },
     { ...makeOffer('legacy-offer', 'Чёрный'), images: ['/media/legacy-variant.webp'] }]
 
     await page.setViewportSize({ width, height: 900 })
@@ -410,10 +411,17 @@ for (const width of [390, 1440]) {
     const blue = page.getByRole('button', { name: /Синий/ })
     await blue.press('Enter')
     await expect(blue).toHaveAttribute('aria-pressed', 'true')
+    await expect(blue.getByText('Цвет', { exact: true })).toBeVisible()
+    await expect(blue).toContainText('18 л')
     await expect(image(blueAlt)).toBeVisible()
     await expect(added).toHaveCount(0)
     await expect(caption).toHaveText(blueAlt)
-    await expect(page.getByRole('region', { name: 'Характеристики варианта' })).toContainText('Синий')
+    const variantSpecs = page.getByRole('region', { name: 'Характеристики варианта' })
+    await expect(variantSpecs.getByText('Цвет', { exact: true })).toBeVisible()
+    await expect(variantSpecs.getByText('Синий', { exact: true })).toBeVisible()
+    await expect(variantSpecs.getByText('Color', { exact: true })).toHaveCount(0)
+    await expect(variantSpecs).toContainText('Цвет фурнитуры')
+    await expect(variantSpecs).toContainText('Никель')
     await expect(attributes).toContainText('Лён')
     await page.getByRole('button', { name: 'В корзину', exact: true }).click()
     await expect.poll(() => items).toMatchObject([{ offer_id: 'blue-offer', qty: 1 }])

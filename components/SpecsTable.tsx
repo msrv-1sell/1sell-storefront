@@ -1,5 +1,6 @@
 import React from 'react';
 import { humanizeKey, renderAttributeValue } from '../lib/attribute-utils';
+import { useI18n } from '../lib/i18n';
 
 interface SpecsTableProps {
   attributes: Record<string, any>;
@@ -14,6 +15,7 @@ const SpecsTable: React.FC<SpecsTableProps> = ({
   className = '', 
   style = {} 
 }) => {
+  const { t } = useI18n();
   if (!attributes || Object.keys(attributes).length === 0) {
     return null;
   }
@@ -70,7 +72,7 @@ const SpecsTable: React.FC<SpecsTableProps> = ({
               marginBottom: '6px', 
               color: '#374151' 
             }}>
-              {humanizedKey}
+              {key === 'color' ? t('color') : humanizedKey}
             </div>
             <div style={{ fontSize: '14px', color: '#6b7280' }}>
               {Array.isArray(renderedValue) ? (
