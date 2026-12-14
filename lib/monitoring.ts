@@ -1,18 +1,22 @@
-// Минимальное описание методов SDK, чтобы избежать прямой зависимости в рантайме
-// (в тестах и при наличии пакета будет использоваться реальный SDK)
+type VitalEvent = {
+  message: 'web-vital';
+  level: 'info';
+  tags: { name: string; id: string; label: string };
+  contexts: { metric: { value: number; ts: number } };
+  timestamp: number;
+  event_id?: string;
+};
+
 type SentryModule = {
   init: (options: {
     dsn: string;
     environment?: string;
     tracesSampleRate?: number;
+    defaultIntegrations: false;
+    sendDefaultPii: false;
+    beforeSend: (event: Partial<VitalEvent>) => VitalEvent | null;
   }) => void;
-  captureEvent: (event: {
-    message?: string;
-    level?: string;
-    tags?: Record<string, string>;
-    contexts?: Record<string, unknown>;
-    timestamp?: number;
-  }) => void;
+  captureEvent: (event: VitalEvent) => void;
 };
 
 const APP_ENV = (process.env.NEXT_PUBLIC_APP_ENV ?? process.env.APP_ENV ?? process.env.NODE_ENV ?? "development").toLowerCase();
@@ -42,23 +46,10 @@ const sentryDsn = resolveEnv(
       ],
 );
 
-const tracesSampleRate = Number(
-  resolveEnv(
-    IS_BROWSER
-      ? ["NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE"]
-      : ["SENTRY_TRACES_SAMPLE_RATE", "NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE"],
-  ) ?? "0",
-);
-
 export const monitoringConfig = {
   environment: APP_ENV,
   sentryDsn,
-  tracesSampleRate,
-  metricsEndpoint:
-    process.env.NEXT_PUBLIC_METRICS_ENDPOINT ??
-    (APP_ENV === "production" || APP_ENV === "staging"
-      ? "/api/metrics/webvitals"
-      : "/api/metrics/webvitals"),
+  metricsEndpoint: process.env.NEXT_PUBLIC_METRICS_ENDPOINT ?? "/api/metrics/webvitals",
 };
 
 let sentryInstance: SentryModule | null | undefined;
@@ -72,9 +63,9 @@ function loadSentry(): SentryModule | null {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const module = require("@sentry/nextjs") as SentryModule;
     sentryInstance = module;
-  } catch (error) {
+  } catch {
     if (process.env.NODE_ENV === "development") {
-      console.warn("Sentry SDK не найден, мониторинг отключён", error);
+      console.warn("web_vitals.sentry_unavailable");
     }
     sentryInstance = null;
   }
@@ -96,7 +87,17 @@ export function initSentry() {
   sentry.init({
     dsn: monitoringConfig.sentryDsn,
     environment: monitoringConfig.environment,
-    tracesSampleRate: monitoringConfig.tracesSampleRate,
+    tracesSampleRate: 0,
+    defaultIntegrations: false,
+    sendDefaultPii: false,
+    beforeSend: event => {
+      const metric = event.contexts?.metric;
+      const tags = event.tags;
+      if (event.message !== 'web-vital' || !metric || !tags || !Number.isFinite(metric.value)) return null;
+      const clean = vitalEvent(projectWebVital({ ...tags, value: metric.value, ts: metric.ts }));
+      if (event.event_id && /^[0-9a-f]{32}$/.test(event.event_id)) clean.event_id = event.event_id;
+      return clean;
+    },
   });
   sentryInitialized = true;
 }
@@ -109,6 +110,30 @@ export type WebVital = {
   ts?: number;
 };
 
+const metricNames = new Set([
+  'CLS', 'FCP', 'FID', 'INP', 'LCP', 'TTFB',
+  'Next.js-hydration', 'Next.js-before-hydration', 'Next.js-route-change-to-render', 'Next.js-render',
+]);
+
+export function projectWebVital(metric: WebVital): WebVital & { ts: number } {
+  return {
+    name: metricNames.has(metric.name) ? metric.name : 'unknown',
+    id: /^(?:(?:v\d{1,2}-)?\d{1,16}-\d{1,16}|metric-\d{1,16})$/.test(metric.id) ? metric.id : 'unknown',
+    label: metric.label === 'web-vital' || metric.label === 'custom' ? metric.label : undefined,
+    value: metric.value,
+    ts: metric.ts ?? Date.now(),
+  };
+}
+
+function vitalEvent(metric: ReturnType<typeof projectWebVital>): VitalEvent {
+  return {
+    message: 'web-vital', level: 'info',
+    tags: { name: metric.name, id: metric.id, label: metric.label ?? '' },
+    contexts: { metric: { value: metric.value, ts: metric.ts } },
+    timestamp: Date.now() / 1000,
+  };
+}
+
 export function forwardWebVitalToSentry(metric: WebVital) {
   if (!monitoringConfig.sentryDsn) {
     return;
@@ -118,31 +143,16 @@ export function forwardWebVitalToSentry(metric: WebVital) {
     return;
   }
   try {
-    sentry.captureEvent({
-      message: "web-vital",
-      level: "info",
-      tags: {
-        name: metric.name,
-        id: metric.id,
-        label: metric.label ?? "", // Пустая строка, чтобы избежать undefined
-      },
-      contexts: {
-        metric: {
-          value: metric.value,
-          ts: metric.ts ?? Date.now(),
-        },
-      },
-      timestamp: Date.now() / 1000,
-    });
-  } catch (error) {
+    sentry.captureEvent(vitalEvent(projectWebVital(metric)));
+  } catch {
     if (process.env.NODE_ENV === "development") {
-      console.warn("Не удалось отправить web-vital в Sentry", error);
+      console.warn("web_vitals.sentry_failed");
     }
   }
 }
 
 export async function sendWebVital(metric: WebVital) {
-  const payload = { ...metric, ts: metric.ts ?? Date.now() };
+  const payload = projectWebVital(metric);
   forwardWebVitalToSentry(payload);
   try {
     const endpoint = monitoringConfig.metricsEndpoint;
@@ -153,11 +163,12 @@ export async function sendWebVital(metric: WebVital) {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
+      referrerPolicy: 'no-referrer',
     };
     await fetch(endpoint, options);
-  } catch (error) {
+  } catch {
     if (process.env.NODE_ENV === "development") {
-      console.warn("Не удалось отправить web-vital в API", error);
+      console.warn("web_vitals.delivery_failed");
     }
   }
 }

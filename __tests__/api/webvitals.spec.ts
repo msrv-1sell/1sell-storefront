@@ -67,7 +67,10 @@ describe("/api/metrics/webvitals", () => {
     }
 
     expect(store.listPersistedWebVitals()).toEqual(
-      metrics.map(metric => ({ ...metric, ts: expect.any(Number) })),
+      [
+        ...metrics.slice(0, 2).map(metric => ({ ...metric, ts: expect.any(Number) })),
+        { name: 'unknown', id: 'unknown', value: 1, ts: expect.any(Number) },
+      ],
     );
   });
 

@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { forwardWebVitalToSentry, initSentry } from "../../../lib/monitoring";
+import { forwardWebVitalToSentry, initSentry, projectWebVital } from "../../../lib/monitoring";
 import { persistWebVital } from "../../../lib/server/metrics-store";
 
 export const config = {
@@ -39,7 +39,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(400).json({ error: "Некорректные поля метрики" });
   }
 
-  const metric = { name, value, id, label, ts: ts ?? Date.now() };
+  const metric = projectWebVital({ name, value, id, label, ts });
 
   try {
     persistWebVital(metric);

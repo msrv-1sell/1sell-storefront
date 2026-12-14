@@ -68,6 +68,26 @@ it('keeps reviews 503 without leaking the product path or provider response', as
   expect(report.mock.calls).toEqual([['catalog.product_reviews.upstream_failed']])
 })
 
+it('keeps the validation code and field path while removing request data from HTTP 422', async () => {
+  const { req, res } = request('GET')
+  const issues = [
+    { type: 'int_parsing', loc: ['body', 'items', 0, 'qty'], msg: marker, input: marker, ctx: { token: marker } },
+    { type: 'extra_forbidden', loc: ['body', marker], msg: marker, input: marker },
+  ]
+  core.mockResolvedValue(Response.json({ detail: issues, error: { code: 'validation_error', message: marker,
+    trace_id: marker, details: { errors: issues } } }, { status: 422 }))
+
+  await orders(req, res)
+
+  expect(res._getStatusCode()).toBe(422)
+  const detail = [
+    { type: 'int_parsing', loc: ['body', 'items', 0, 'qty'], msg: 'Request validation failed' },
+    { type: 'extra_forbidden', loc: ['body'], msg: 'Request validation failed' },
+  ]
+  expect(res._getJSONData()).toEqual({ detail, error: { code: 'validation_error', message: 'Request validation failed', details: { errors: detail } } })
+  expect(report).not.toHaveBeenCalled()
+})
+
 it.each([
   ['google', google],
   ['vk', vk],

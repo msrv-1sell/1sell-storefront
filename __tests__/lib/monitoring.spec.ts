@@ -48,11 +48,13 @@ describe("monitoring", () => {
     (global as unknown as { fetch: typeof fetch }).fetch = fetchMock;
     const { initSentry, sendWebVital } = await import("../../lib/monitoring");
     initSentry();
-    await sendWebVital({ name: "CLS", value: 0.1, id: "metric-1", label: "web-vital" });
+    const metric = { name: "CLS", value: 0.1, id: "metric-1", label: "web-vital", input: "private fixture", ctx: { url: "private fixture" } };
+    await sendWebVital(metric);
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/metrics/webvitals",
       expect.objectContaining({
         method: "POST",
+        referrerPolicy: "no-referrer",
       }),
     );
     expect(Sentry.captureEvent).toHaveBeenCalledWith(
@@ -61,6 +63,13 @@ describe("monitoring", () => {
         tags: expect.objectContaining({ name: "CLS" }),
       }),
     );
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "CLS", value: 0.1, id: "metric-1", label: "web-vital", ts: expect.any(Number) });
+    const options = Sentry.init.mock.calls[0][0] as { beforeSend: (event: Record<string, unknown>) => unknown };
+    expect(options).toMatchObject({ defaultIntegrations: false, sendDefaultPii: false, tracesSampleRate: 0 });
+    const event = Sentry.captureEvent.mock.calls[0][0] as Record<string, unknown>;
+    const prepared = options.beforeSend({ ...event, request: metric.ctx, extra: metric, user: { email: 'private fixture' } });
+    expect(prepared).toEqual({ ...event, timestamp: expect.any(Number) });
+    expect(options.beforeSend({ ...event, message: 'other event' })).toBeNull();
   });
 });
 

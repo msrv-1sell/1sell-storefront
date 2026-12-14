@@ -36,6 +36,7 @@ let layoutResponse: unknown
 let appearanceStatus: number
 let orders: Record<string, unknown>[]
 let paymentPosts: number
+let invalidOrders: unknown
 let assistantEnabled: boolean
 let assistantReply: { status: number; body: unknown }
 let assistantPosts: number
@@ -86,6 +87,7 @@ const core = createServer(async (req, res) => {
     }
     return send(req.method === 'POST' ? 201 : 200, { id: 'layout-cart', items, total: items.length * 1250.5 })
   }
+  if (path === '/api/v1/orders' && req.method === 'GET' && invalidOrders) return send(422, invalidOrders)
   if (path === '/api/v1/orders' && req.method === 'POST') {
     const order = await body()
     orders.push(order)
@@ -117,6 +119,7 @@ test.beforeEach(async ({ context, baseURL }) => {
   items = []
   orders = []
   paymentPosts = 0
+  invalidOrders = undefined
   assistantEnabled = false
   assistantReply = { status: 200, body: { shopping: true, items: [] } }
   assistantPosts = 0
@@ -433,4 +436,21 @@ test('старое описание и изображения без alt ост�
   await expect(legacyImage).toHaveAttribute('src', /\/media\/old-product\.webp$/)
   await legacyImage.evaluate((node: HTMLImageElement) => node.decode())
   await expect(page.getByRole('button', { name: 'В корзину', exact: true })).toBeEnabled()
+})
+
+test('production BFF preserves the 422 code and field path without echoing input or telemetry context', async ({ request }) => {
+  const marker = 'synthetic-private-fixture'
+  const detail = [{ type: 'int_parsing', loc: ['query', 'limit'], msg: marker, input: marker, ctx: { token: marker } }]
+  invalidOrders = { detail, error: { code: 'validation_error', message: marker, details: { errors: detail } } }
+  const orders = await request.get('/api/orders?limit=invalid')
+  expect(orders.status()).toBe(422)
+  const response = await orders.json()
+  expect(response).toMatchObject({ error: { code: 'validation_error' }, detail: [{ type: 'int_parsing', loc: ['query', 'limit'] }] })
+  expect(JSON.stringify(response)).not.toContain(marker)
+
+  const metric = await request.post('/api/metrics/webvitals', {
+    data: { name: 'LCP', id: 'v5-1797148800000-1585766689417', label: 'web-vital', value: 120, input: marker, ctx: { token: marker } },
+  })
+  expect(metric.status()).toBe(202)
+  expect(await metric.json()).toEqual({ status: 'accepted' })
 })
