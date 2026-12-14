@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createServer } from 'node:http'
 
 const otherOrigin = 'http://localhost:3201'
@@ -29,6 +29,8 @@ const makeOffer = (id: string, color: string) => ({
 })
 const offers = [makeOffer('sand-offer', 'Песочный'), makeOffer('blue-offer', 'Синий')]
 type CartItem = { offer_id: string; qty: number; price: number }
+let productDetail: unknown
+let productOffers: unknown
 let items: CartItem[]
 let layoutResponse: unknown
 let appearanceStatus: number
@@ -64,8 +66,8 @@ const core = createServer(async (req, res) => {
   if (path === '/api/v1/meta/address-config') return send(200, { enabled: false })
   if (path === '/api/v1/checkout/providers') return send(200, { payment: null, shipping: [] })
   if (path === '/api/v1/catalog/products') return send(200, { items: products })
-  if (path === `/api/v1/catalog/products/${product.id}`) return send(200, product)
-  if (path === '/api/v1/catalog/offers') return send(200, offers)
+  if (path === `/api/v1/catalog/products/${product.id}`) return send(200, productDetail)
+  if (path === '/api/v1/catalog/offers') return send(200, productOffers)
   if (path === '/api/v1/catalog/categories') return send(200, [])
   if (path === '/api/v1/catalog/facets') return send(200, {
     facets: { color: [{ value_slug: 'blue', value_label_ru: 'Синий', count: 1 }] },
@@ -110,6 +112,8 @@ test.beforeAll(async () => new Promise<void>((resolve, reject) => {
 test.afterAll(async () => new Promise<void>(resolve => core.close(() => resolve())))
 
 test.beforeEach(async ({ context, baseURL }) => {
+  productDetail = product
+  productOffers = offers
   items = []
   orders = []
   paymentPosts = 0
@@ -131,6 +135,24 @@ test.beforeEach(async ({ context, baseURL }) => {
 
 async function assertWidth(page: Page, width: number) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+}
+
+async function assertDisabledContrast(button: Locator) {
+  await expect(button).toBeDisabled()
+  await button.hover()
+  await expect(button).toHaveCSS('opacity', '1')
+  await expect(button).toHaveCSS('filter', 'none')
+  const contrast = () => button.evaluate(node => {
+    function luminance(rgb: string) {
+      const channels = rgb.match(/\d+/g)!.slice(0, 3).map(value => Number(value) / 255)
+      const [red, green, blue] = channels.map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+      return .2126 * red + .7152 * green + .0722 * blue
+    }
+    const style = getComputedStyle(node)
+    const levels = [luminance(style.color), luminance(style.backgroundColor)]
+    return (Math.max(...levels) + .05) / (Math.min(...levels) + .05)
+  })
+  await expect.poll(contrast).toBeGreaterThanOrEqual(4.5)
 }
 
 for (const width of [390, 1440]) {
@@ -242,7 +264,7 @@ test('после исчерпания ИИ каталог, выбранный SK
   expect(await response.json()).toEqual({ error: { code: 'ai_token_limit_reached' } })
   await expect(assistant).toContainText('Лимит ИИ-помощника исчерпан')
   await expect(assistant).not.toContainText(/токен|купить|пакет|12345|29000/i)
-  await expect(submit).toBeDisabled()
+  await assertDisabledContrast(submit)
   await expect(query).toBeDisabled()
   await assertWidth(page, 390)
   await page.screenshot({ fullPage: true, path: info.outputPath('assistant-exhausted-390.png') })
@@ -271,6 +293,21 @@ test('после исчерпания ИИ каталог, выбранный SK
   expect(await (await assistantStatus).json()).toEqual({ enabled: false })
   await expect(other.getByRole('region', { name: 'Помощник по подбору товаров' })).toHaveCount(0)
   await expect(other.getByRole('link', { name: product.title, exact: true })).toBeVisible()
+})
+
+test('текст отключённой кнопки после 429 различим на 1440 px', async ({ page }, info) => {
+  assistantEnabled = true
+  assistantReply = { status: 429, body: { error: { code: 'ai_token_limit_reached' } } }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/catalog')
+  const assistant = page.getByRole('region', { name: 'Помощник по подбору товаров' })
+  await assistant.getByRole('textbox').fill('Синий рюкзак')
+  const submit = assistant.getByRole('button', { name: 'Подобрать товары' })
+  await submit.click()
+  await expect(assistant).toContainText('Лимит ИИ-помощника исчерпан')
+  await assertDisabledContrast(submit)
+  await expect(assistant.getByRole('link', { name: 'Перейти к товарам каталога' })).toBeVisible()
+  await page.screenshot({ fullPage: true, path: info.outputPath('assistant-exhausted-1440.png') })
 })
 
 test('временные отказы ИИ допускают ручной повтор, а отключение оставляет каталог', async ({ page }) => {
@@ -303,4 +340,97 @@ test('временные отказы ИИ допускают ручной по�
   await expect(assistant.getByRole('link', { name: product.title })).toHaveCount(0)
   await expect(page.locator('#catalog-results').getByRole('link', { name: product.title, exact: true })).toBeVisible()
   expect(assistantPosts).toBe(4)
+})
+
+for (const width of [390, 1440]) {
+  test(`опубликованная галерея, характеристики и SKU на ${width}px`, async ({ page }, info) => {
+    const coverAlt = 'Городской рюкзак спереди'
+    const addedAlt = 'Внутренние отделения рюкзака с отделением для документов, карманом на молнии и держателем для ключей. ' + 'водонепроницаемость'.repeat(8)
+    const blueAlt = 'Рюкзак синего цвета сбоку'
+    const privateText = 'Синтетический закрытый черновик'
+    productDetail = { ...product,
+      gallery: [
+        { kind: 'image', url: product.primary_image_url, alt: coverAlt },
+        { kind: 'image', url: '/media/added.webp', alt: addedAlt, instruction: privateText },
+      ],
+      description_html: '<p>Опубликованное <strong>описание рюкзака</strong>.</p><iframe src="/private-fixture"></iframe>',
+      specifications: { Материал: 'Лён', Объём: '18 л' }, draft_id: privateText,
+    }
+    productOffers = [offers[0], { ...offers[1], gallery: [{ kind: 'image', url: '/media/blue.webp', alt: blueAlt }],
+      specifications: { color: 'Синий', size: 'M' }, instruction: privateText },
+    { ...makeOffer('legacy-offer', 'Чёрный'), images: ['/media/legacy-variant.webp'] }]
+
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/catalog')
+    await page.getByRole('link', { name: product.title, exact: true }).click()
+    const image = (name: string) => page.getByRole('img', { name, exact: true })
+    const cover = image(coverAlt)
+    await expect(cover).toBeVisible()
+    await cover.evaluate((node: HTMLImageElement) => node.decode())
+    await expect(page.locator('.gallery-caption')).toHaveText(coverAlt)
+    await expect(page.locator('.gallery-caption')).toHaveAttribute('aria-hidden', 'true')
+    await expect(page.getByRole('heading', { name: 'Описание', exact: true })).toBeVisible()
+    await expect(page.locator('strong').filter({ hasText: 'описание рюкзака' })).toBeVisible()
+    const attributes = page.getByRole('region', { name: 'Характеристики товара' })
+    await expect(attributes).toContainText('Лён')
+    await expect(attributes).toContainText('18 л')
+    await expect(page.locator('iframe[src="/private-fixture"]')).toHaveCount(0)
+    await expect(page.locator('body')).not.toContainText(privateText)
+    await assertWidth(page, width)
+    await page.screenshot({ fullPage: true, path: info.outputPath(`published-product-${width}.png`) })
+
+    await page.getByRole('button', { name: /Внутренние отделения рюкзака/ }).press('Enter')
+    const added = image(addedAlt)
+    await expect(added).toBeVisible()
+    await added.evaluate((node: HTMLImageElement) => node.decode())
+    const caption = page.locator('.gallery-caption')
+    await expect(caption).toHaveText(addedAlt)
+    await expect(caption).toBeVisible()
+    const fits = await caption.evaluate(node => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      return { overflow: node.scrollWidth > node.clientWidth, lines: range.getClientRects().length }
+    })
+    expect(fits.overflow).toBe(false)
+    expect(fits.lines).toBeGreaterThan(1)
+    await assertWidth(page, width)
+    await page.screenshot({ fullPage: true, path: info.outputPath(`published-caption-${width}.png`) })
+    await added.click()
+    await expect(page.getByAltText(addedAlt, { exact: true })).toHaveCount(2)
+    await expect(added).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(page.getByAltText(addedAlt, { exact: true })).toHaveCount(1)
+
+    await page.getByRole('button', { name: /Чёрный/ }).press('Enter')
+    await expect(image(`${product.title} - изображение 1`)).toBeVisible()
+    await expect(caption).toHaveCount(0)
+    const blue = page.getByRole('button', { name: /Синий/ })
+    await blue.press('Enter')
+    await expect(blue).toHaveAttribute('aria-pressed', 'true')
+    await expect(image(blueAlt)).toBeVisible()
+    await expect(added).toHaveCount(0)
+    await expect(caption).toHaveText(blueAlt)
+    await expect(page.getByRole('region', { name: 'Характеристики варианта' })).toContainText('Синий')
+    await expect(attributes).toContainText('Лён')
+    await page.getByRole('button', { name: 'В корзину', exact: true }).click()
+    await expect.poll(() => items).toMatchObject([{ offer_id: 'blue-offer', qty: 1 }])
+    await page.goto('/cart')
+    await expect(page.getByText('Цвет Синий')).toBeVisible()
+  })
+}
+
+test('старое описание и изображения без alt остаются доступны', async ({ page }) => {
+  productDetail = { ...product, description: 'Текст старого формата', gallery: [],
+    images: ['/media/old-product.webp'], attributes: { Материал: 'Хлопок' } }
+  productOffers = [{ ...offers[0], gallery: [{ kind: 'image', url: '/media/old-variant.webp', alt: null }] }]
+  await page.goto(`/product/${product.id}`)
+  await expect(page.getByText('Текст старого формата')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Характеристики товара' })).toContainText('Хлопок')
+  await expect(page.getByRole('img', { name: `${product.title} - изображение 1`, exact: true })).toBeVisible()
+  await expect(page.locator('.gallery-caption')).toHaveCount(0)
+  await page.getByRole('button', { name: `${product.title} - миниатюра 2`, exact: true }).click()
+  const legacyImage = page.getByRole('img', { name: `${product.title} - изображение 2`, exact: true })
+  await expect(legacyImage).toHaveAttribute('src', /\/media\/old-product\.webp$/)
+  await legacyImage.evaluate((node: HTMLImageElement) => node.decode())
+  await expect(page.getByRole('button', { name: 'В корзину', exact: true })).toBeEnabled()
 })

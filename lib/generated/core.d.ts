@@ -369,6 +369,27 @@ export interface paths {
      */
     post: operations["cancelUnpaidStorefrontOrder"];
   };
+  "/seller/shops/{tenant_id}/catalog/assistant": {
+    /**
+     * Получить версию карточки и доступные действия помощника
+     * @description Требуются catalog.read, catalog.write и разрешённый блок catalog.
+     */
+    get: operations["getSellerCatalogAssistant"];
+  };
+  "/seller/shops/{tenant_id}/catalog/assistant/drafts": {
+    /**
+     * Подготовить приватный черновик карточки или изображения
+     * @description Запрос не меняет карточку. Точный повтор request_id возвращает тот же результат без второго вызова модели. Доступны только фотографии товара из управляемого хранилища.
+     */
+    post: operations["createSellerCatalogAiDraft"];
+  };
+  "/seller/shops/{tenant_id}/catalog/assistant/drafts/{draft_id}/apply": {
+    /**
+     * Применить выбранные правки из собственного черновика
+     * @description Применяет только переданные поля. При add_image берутся серверные байты черновика. Точный повтор не добавляет фотографию ещё раз. Вызов модели не выполняется.
+     */
+    post: operations["applySellerCatalogAiDraft"];
+  };
   "/seller/shops/{tenant_id}/appearance/storefronts": {
     /**
      * Получить каталог витрин для редактора оформления
@@ -639,6 +660,64 @@ export interface components {
       storefront_id?: string | null;
       storefront_version?: string | null;
     }) | null;
+    /** @enum {string} */
+    CatalogAiAction: "content" | "analyze" | "edit" | "generate";
+    /** @enum {string} */
+    CatalogAiField: "description" | "specifications" | "alt";
+    /** @description Непрозрачная версия исходной карточки. */
+    CatalogAiVersion: string;
+    CatalogAiPhotoId: string;
+    CatalogAiSpecification: {
+      name: string;
+      value: string;
+    };
+    CatalogAiState: {
+      version: components["schemas"]["CatalogAiVersion"];
+      enabled: boolean;
+      actions: components["schemas"]["CatalogAiAction"][];
+      photo_ids: components["schemas"]["CatalogAiPhotoId"][];
+      /** @description Число резервируемых токенов для каждого доступного действия. */
+      reservations: {
+        [key: string]: string;
+      };
+    };
+    CreateCatalogAiDraft: {
+      external_id: string;
+      expected_version: components["schemas"]["CatalogAiVersion"];
+      /** Format: uuid */
+      request_id: string;
+      action: components["schemas"]["CatalogAiAction"];
+      /** @description Непустая инструкция обязательна для generate и edit. */
+      instruction: string;
+      photo_id?: string | null;
+      /** @description Пустой список использует все поля для content и analyze. Для edit и generate список пуст. */
+      fields?: components["schemas"]["CatalogAiField"][];
+    };
+    CatalogAiDraft: {
+      /** Format: uuid */
+      draft_id: string;
+      external_id: string;
+      version: components["schemas"]["CatalogAiVersion"];
+      action: components["schemas"]["CatalogAiAction"];
+      description: string | null;
+      specifications: components["schemas"]["CatalogAiSpecification"][];
+      photo_id: string | null;
+      alt: string | null;
+      /**
+       * Format: byte
+       * @description WebP в base64 без префикса
+       */
+      image_base64: string | null;
+      tokens: string;
+    };
+    ApplyCatalogAiDraft: {
+      expected_version: components["schemas"]["CatalogAiVersion"];
+      description?: string;
+      specifications?: components["schemas"]["CatalogAiSpecification"][];
+      alt?: string;
+      /** @default false */
+      add_image?: boolean;
+    };
     StorefrontCatalog: {
       /** @enum {integer} */
       schema_version: 1;
@@ -1874,6 +1953,8 @@ export interface external {
     kind: "image" | "video";
     /** Format: uri-reference */
     url: string;
+    /** @description Подпись опубликованного фото товара, если она задана продавцом */
+    alt?: string;
   };
   "../schemas/dto/money.yaml": {
     /** @description Сумма */
@@ -4053,6 +4134,152 @@ export interface operations {
       };
       /** @description Текущее состояние заказа или оплаты не позволяет его отменить. */
       409: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить версию карточки и доступные действия помощника
+   * @description Требуются catalog.read, catalog.write и разрешённый блок catalog.
+   */
+  getSellerCatalogAssistant: {
+    parameters: {
+      query: {
+        external_id: string;
+      };
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    responses: {
+      /** @description Состояние помощника для товара, без кэширования */
+      200: {
+        content: {
+          "application/json": components["schemas"]["CatalogAiState"];
+        };
+      };
+      /** @description Требуется сессия продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет прав на карточку и блок каталога */
+      403: {
+        content: never;
+      };
+      /** @description Товар не найден в магазине */
+      404: {
+        content: never;
+      };
+      /** @description Некорректный идентификатор */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Подготовить приватный черновик карточки или изображения
+   * @description Запрос не меняет карточку. Точный повтор request_id возвращает тот же результат без второго вызова модели. Доступны только фотографии товара из управляемого хранилища.
+   */
+  createSellerCatalogAiDraft: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateCatalogAiDraft"];
+      };
+    };
+    responses: {
+      /** @description Приватный черновик, без кэширования */
+      200: {
+        content: {
+          "application/json": components["schemas"]["CatalogAiDraft"];
+        };
+      };
+      /** @description Требуется сессия продавца */
+      401: {
+        content: never;
+      };
+      /** @description Недоступен блок */
+      403: {
+        content: never;
+      };
+      /** @description Товар не найден в магазине */
+      404: {
+        content: never;
+      };
+      /** @description Карточка изменилась */
+      409: {
+        content: never;
+      };
+      /** @description Некорректные данные или недоступное фото */
+      422: {
+        content: never;
+      };
+      /** @description Недостаточно токенов для резерва */
+      429: {
+        content: never;
+      };
+      /** @description Не удалось получить корректный результат */
+      502: {
+        content: never;
+      };
+      /** @description Хранилище временно недоступно */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Применить выбранные правки из собственного черновика
+   * @description Применяет только переданные поля. При add_image берутся серверные байты черновика. Точный повтор не добавляет фотографию ещё раз. Вызов модели не выполняется.
+   */
+  applySellerCatalogAiDraft: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+        draft_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ApplyCatalogAiDraft"];
+      };
+    };
+    responses: {
+      /** @description Правки применены или подтверждён точный повтор */
+      200: {
+        content: {
+          "application/json": {
+            /** @enum {boolean} */
+            applied: true;
+          };
+        };
+      };
+      /** @description Требуется сессия продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет прав на карточку и блок каталога */
+      403: {
+        content: never;
+      };
+      /** @description Карточка или доступный черновик отсутствует */
+      404: {
+        content: never;
+      };
+      /** @description Карточка изменилась или этот черновик уже применён с другими полями */
+      409: {
+        content: never;
+      };
+      /** @description Недопустимые поля или фото недоступно */
+      422: {
+        content: never;
+      };
+      /** @description Хранилище временно недоступно */
+      503: {
         content: never;
       };
     };

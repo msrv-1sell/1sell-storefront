@@ -1,4 +1,5 @@
 import { withStore } from '../../../../lib/server/store-api'
+import { publicProductDetailSchema } from '../../../../lib/catalog-data'
 
 export default withStore(async (req, res, store) => {
   if (req.method !== 'GET') {
@@ -27,7 +28,7 @@ export default withStore(async (req, res, store) => {
       throw new Error(`Upstream error: ${upstream.status}`);
     }
 
-    const data = await upstream.json();
+    const data = publicProductDetailSchema.parse(await upstream.json());
     res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=300');
     res.status(200).json(data);
   } catch {

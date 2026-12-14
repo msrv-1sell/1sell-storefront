@@ -19,6 +19,13 @@
 }
 
 .query input { display: block; width: 100%; height: 36px; }
+.form button:disabled {
+  opacity: 1;
+  filter: none;
+  color: #334155;
+  background-color: #e2e8f0;
+  border-color: #94a3b8;
+}
 .message, .results { margin: 12px 0 0; }
 .catalogLink { display: inline-block; margin-top: 8px; text-decoration: underline; text-underline-offset: .2em; }
 .results { list-style: none; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }

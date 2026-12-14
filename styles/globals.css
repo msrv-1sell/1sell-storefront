@@ -116,6 +116,13 @@ label { display: inline-block; margin-bottom: 4px; color: var(--sf-muted); }
   gap: 48px;
   margin-bottom: 48px;
 }
+.gallery-caption {
+  margin: 8px 0 0;
+  color: #475569;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 
 .product-specs-grid {
   display: grid;

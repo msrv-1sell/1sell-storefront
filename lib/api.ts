@@ -4,44 +4,8 @@ import { z } from "zod";
 import fetch from "cross-fetch";
 import { getSession, setSession } from './session'
 
-const galleryMediaSchema = z.object({ kind: z.enum(['image', 'video']), url: z.string() });
-export type GalleryMedia = z.infer<typeof galleryMediaSchema>;
-const specificationScalar = z.union([z.string(), z.number(), z.boolean()]);
-const specificationsSchema = z.record(z.string(), z.union([specificationScalar, z.array(specificationScalar)]));
-
-export const productSchema = z
-      .object({
-        id: z.string().optional(),
-        external_id: z.string().optional(),
-        title: z.string(),
-        description: z.string().optional(),
-        description_html: z.string().optional().nullable(), // Готовый HTML от бэкенда
-        description_md: z.string().optional().nullable(), // Markdown (если нужен)
-        brand: z.string().optional(),
-        category: z.string().optional().nullable(),
-        // Новое поле из обновленного контракта
-        primary_category_path: z.string().optional().nullable(),
-        // Новые поля для иерархических категорий
-        parent_category: z.string().optional().nullable(),
-        category_path: z.array(z.string()).optional(),
-        // Будем терпимее к значениям изображений (относительные пути/невалидные URL)
-        images: z.array(z.string()).optional(),
-        gallery: z.array(galleryMediaSchema).optional(),
-        // Новое поле primary_image_url из медиа-системы
-        primary_image_url: z.string().optional().nullable(),
-        attributes: z.record(z.string(), z.any()).optional(),
-        specifications: specificationsSchema.optional(),
-        // Бэкенд иногда присылает null — допускаем
-        updated_at: z.string().optional().nullable(),
-        // Новое поле min_price из контракта 0.1.8
-        min_price: z.object({
-          amount: z.number(),
-          currency: z.string().default('RUB'),
-        }).optional().nullable(),
-      })
-      .passthrough();
-
-export type Product = z.infer<typeof productSchema>;
+import { offerSchema, productSchema, type Offer, type Product } from './catalog-data';
+export { offerSchema, productSchema, type GalleryMedia, type Offer, type Product } from './catalog-data';
 
 // Backend может возвращать только { id } на успешное создание заказа.
 // Разрешаем дополнительные поля, но делаем status/total необязательными.
@@ -54,42 +18,6 @@ export const orderSchema = z
   .passthrough();
 
 export type Order = z.infer<typeof orderSchema>;
-
-export const offerSchema = z
-      .object({
-        id: z.string().optional(),
-        product_id: z.string().optional(),
-        sku: z.string().optional(),
-        in_stock: z.boolean().optional(),
-        available_quantity: z.number().nonnegative().optional(),
-        updated_at: z.string().optional().nullable(),
-        // Новое поле price из контракта 0.1.8 (заменяет старые price/currency)
-        price: z.object({
-          offer_id: z.string(),
-          price_type: z.string(),
-          amount: z.number(),
-          currency: z.string().default('RUB'),
-          vat: z.number().optional(),
-          valid_from: z.string().optional(),
-          valid_to: z.string().optional(),
-          updated_at: z.string().optional().nullable(),
-        }).optional(),
-        // Новые поля из контракта 0.1.10
-        images: z.array(z.string()).optional(),
-        gallery: z.array(galleryMediaSchema).optional(),
-        videos: z.array(z.union([z.string(), z.object({
-          url: z.string(),
-          title: z.string().optional(),
-          thumbnail: z.string().optional(),
-          platform: z.enum(['youtube', 'vimeo', 'direct']).optional(),
-        })])).optional(),
-        // Атрибуты оффера для фильтрации
-        attributes: z.record(z.string(), z.any()).optional().nullable(),
-        specifications: specificationsSchema.optional(),
-      })
-      .passthrough();
-
-export type Offer = z.infer<typeof offerSchema>;
 
 export function canOrderOffer(offer: Pick<Offer, 'in_stock' | 'available_quantity'>, quantity = 1): boolean {
   return offer.in_stock !== false && (offer.available_quantity === undefined || offer.available_quantity >= quantity);

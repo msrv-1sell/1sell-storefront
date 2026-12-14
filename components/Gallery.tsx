@@ -65,11 +65,13 @@ export default function Gallery({
   const selected = items[activeIndex];
   const videoLabel = `${alt} - видео ${activeIndex + 1}`;
   const videoSelected = selected.kind === 'video';
+  const imageAlt = videoSelected ? undefined : selected.alt?.trim() || undefined;
 
   return (
     <div className={className} style={style}>
       {/* Основное изображение */}
       <div 
+        aria-hidden={isZoomed || undefined}
         style={{ 
           position: 'relative', 
           cursor: videoSelected || !enableZoom ? 'auto' : 'pointer',
@@ -84,7 +86,7 @@ export default function Gallery({
           : <SafeImage
           key={selected.url}
           src={selected.url}
-          alt={`${alt} - изображение ${activeIndex + 1}`}
+          alt={imageAlt || `${alt} - изображение ${activeIndex + 1}`}
           width={600} 
           height={450}
           priority={activeIndex === 0}
@@ -115,6 +117,8 @@ export default function Gallery({
         )}
       </div>
 
+      {imageAlt && <p className="gallery-caption" aria-hidden="true">{imageAlt}</p>}
+
       {/* Миниатюры */}
       {items.length > 1 && showThumbnails && (
         <div 
@@ -130,10 +134,11 @@ export default function Gallery({
           {items.map((item, index) => {
             const isVideo = item.kind === 'video';
             const label = `${alt} - ${isVideo ? 'видео' : 'миниатюра'} ${index + 1}`;
+            const caption = !isVideo && item.alt?.trim();
             return <button type="button"
               key={item.url}
               aria-pressed={activeIndex === index}
-              aria-label={label}
+              aria-label={caption ? `${label}: ${caption}` : label}
               style={{
                 flex: '0 0 auto',
                 cursor: 'pointer',
@@ -151,7 +156,7 @@ export default function Gallery({
             >
               {isVideo ? <span aria-hidden="true">▶ Видео</span> : <SafeImage
                 src={item.url}
-                alt={label}
+                alt=""
                 width={80} 
                 height={60}
                 style={{
@@ -237,7 +242,7 @@ export default function Gallery({
               style={{ maxWidth: '100%', maxHeight: '100%' }} /> : <img
               key={selected.url}
               src={selected.url}
-              alt={`${alt} - увеличенное изображение`}
+              alt={imageAlt || `${alt} - увеличенное изображение`}
               style={{
                 borderRadius: 8,
                 maxWidth: 'calc(100vw - 120px)',

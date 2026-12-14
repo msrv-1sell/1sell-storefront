@@ -2,7 +2,8 @@ import Head from "next/head";
 import { useRouter } from "next/router";
 import { useState, useMemo } from "react";
 import useSWR from "swr";
-import { canOrderOffer, getProduct, getProductOffers, Product, Offer, GalleryMedia } from "../../lib/api";
+import { canOrderOffer, getProduct, getProductOffers, Product, Offer } from "../../lib/api";
+import { productMedia } from "../../lib/product-media";
 import SpecsTable from "../../components/SpecsTable";
 import OfferSelector from "../../components/OfferSelector";
 import SafeHtmlRenderer from "../../components/SafeHtmlRenderer";
@@ -51,14 +52,7 @@ export default function ProductPage() {
     }
   };
 
-  const media = useMemo(() => {
-    const photos = (urls: string[] = []): GalleryMedia[] => urls.map(url => ({ kind: 'image', url }));
-    const variantItems = selectedOffer?.gallery ?? photos(selectedOffer?.images);
-    const productItems = product?.gallery ?? photos(product?.images);
-    const cover = product?.primary_image_url;
-    const items = [...variantItems, ...productItems, ...photos(cover ? [cover] : [])];
-    return Array.from(new Map(items.filter(item => item.url).map(item => [item.url, item])).values());
-  }, [selectedOffer, product]);
+  const media = useMemo(() => productMedia(product, selectedOffer), [selectedOffer, product]);
 
   if (productError || offersError) {
     return (
@@ -115,7 +109,9 @@ export default function ProductPage() {
   }
 
   const pageTitle = `${product.title} — 1sell Storefront`;
-  const pageDescription = product.description || `Купить ${product.title} в интернет-магазине 1sell`;
+  const descriptionHtml = product.description_html?.trim();
+  const descriptionText = product.description?.trim() || product.description_md?.trim();
+  const pageDescription = descriptionText || `Купить ${product.title} в интернет-магазине 1sell`;
 
   return (
     <>
@@ -174,7 +170,7 @@ export default function ProductPage() {
               </p>
             )}
 
-            {product.description_html && (
+            {(descriptionHtml || descriptionText) && (
               <div style={{ marginBottom: 24 }}>
                 <h2 style={{ 
                   fontSize: 18, 
@@ -184,10 +180,11 @@ export default function ProductPage() {
                 }}>
                   Описание
                 </h2>
-                <SafeHtmlRenderer 
-                  html={product.description_html} 
-                  className="text-gray-600 leading-relaxed"
-                />
+                {descriptionHtml ? <SafeHtmlRenderer html={descriptionHtml} className="text-gray-600 leading-relaxed" /> : (
+                  <p className="text-gray-600 leading-relaxed" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {descriptionText}
+                  </p>
+                )}
               </div>
             )}
 

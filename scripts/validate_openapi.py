@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 
-VERSION = "0.1.43"
+VERSION = "0.1.44"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "lib/generated/core.d.ts"
@@ -588,6 +588,43 @@ def validate_operations(document):
             constraints(fields[name], f"{label} {name}", type="string", pattern="^[0-9]+$")
 
 
+def validate_public_gallery(contract, document):
+    paths = document["paths"]
+    product_path = "/catalog/products/{id}"
+    offers_path = "/catalog/offers"
+    product = paths[product_path]["get"]
+    offers = paths[offers_path]["get"]
+    constraints(product, "Public product detail", security=[])
+    constraints(offers, "Public product offers", security=[])
+    constraints(json_schema(product["responses"]["200"]), "Product detail model",
+                **{"$ref": "#/components/schemas/ProductDetail"})
+    constraints(json_schema(offers["responses"]["200"])["items"], "Product offers model",
+                **{"$ref": "#/components/schemas/OfferPublic"})
+
+    models = document["components"]["schemas"]
+    product_fields = next(part["properties"] for part in models["ProductDetail"]["allOf"] if "properties" in part)
+    expect({"description_html", "description_md", "specifications", "images", "gallery"} <= product_fields.keys(),
+           "Public detail must keep published descriptions and legacy catalog fields")
+    dto_path = (contract.parent / models["OfferPublic"]["$ref"]).resolve()
+    offer = yaml.safe_load(dto_path.read_bytes())
+    offer_gallery_ref = offer["properties"]["gallery"]["items"]["$ref"]
+    product_gallery_ref = product_fields["gallery"]["items"]["$ref"]
+    gallery_path = (contract.parent / product_gallery_ref).resolve()
+    expect(gallery_path == (dto_path.parent / offer_gallery_ref).resolve(),
+           "Product and variant galleries must have the same schema")
+    gallery = yaml.safe_load(gallery_path.read_bytes())
+    expect(set(gallery["required"]) == {"kind", "url"}, "Public gallery alt must remain optional")
+    expect(set(gallery["properties"]) == {"kind", "url", "alt"}, "Unexpected public gallery fields")
+    alt = gallery["properties"]["alt"]
+    constraints(alt, "Published photo caption", type="string", maxLength=300)
+
+    assistant = SELLER + "/catalog/assistant"
+    for suffix, method in (("", "get"), ("/drafts", "post"), ("/drafts/{draft_id}/apply", "post")):
+        operation = paths[assistant + suffix][method]
+        constraints(operation, f"Seller catalog assistant {suffix}", security=[{"buyerBearer": []}])
+        responses(operation, f"Seller catalog assistant {suffix}", "200", "401", "403")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Check the storefront's pinned Core OpenAPI contract")
     parser.add_argument("source", nargs="?", type=Path, help="local OpenAPI YAML or contracts .tar.gz")
@@ -604,6 +641,7 @@ def main() -> None:
             raise ValueError(f"Expected Core OpenAPI {VERSION} (OpenAPI 3.0.3) in {source}")
         documents = validate_references(contract, document)
         validate_operations(document)
+        validate_public_gallery(contract, document)
 
         output = directory / "core.d.ts"
         subprocess.run(
