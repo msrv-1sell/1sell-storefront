@@ -7,6 +7,9 @@ const nextConfig = {
     return [{
       source: '/manifest.json',
       headers: [{ key: 'Content-Type', value: 'application/manifest+json' }],
+    }, {
+      source: '/api/checkout/shipping/quote',
+      headers: [{ key: 'Cache-Control', value: 'private, no-store' }],
     }];
   },
   images: {

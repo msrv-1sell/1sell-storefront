@@ -37,3 +37,5 @@ jobs:
         run: npm run test:agent-checkout
       - name: Storefront order payment
         run: npm exec --no -- playwright test --config playwright-order-payment.config.ts
+      - name: Test checkout providers
+        run: npm exec --no -- playwright test --config playwright-checkout-providers.config.ts

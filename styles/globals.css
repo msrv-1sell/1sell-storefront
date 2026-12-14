@@ -226,3 +226,11 @@ label { display: inline-block; margin-bottom: 4px; color: var(--sf-muted); }
   .checkout-fields { grid-template-columns: minmax(0, 1fr); }
   .checkout-item-row { grid-template-columns: minmax(0, 1fr) auto auto; }
 }
+
+.checkout-cart-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; color: #555; }
+.checkout-fulfillment { margin-bottom: 12px; }
+.checkout-carrier { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
+.checkout-carrier select { width: 100%; min-width: 0; padding: 8px; }
+.checkout-carrier-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.checkout-carrier p { margin: 0; }
+.checkout-pickup-address { overflow-wrap: anywhere; }

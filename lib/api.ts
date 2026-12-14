@@ -467,6 +467,12 @@ export async function getProductReviews(productId: string, cursor?: string): Pro
   }
 }
 
+export class ApiResponseError extends Error {
+  constructor(public readonly status: number) {
+    super(`Request failed ${status}`);
+  }
+}
+
 async function postJson<TRequest extends Record<string, unknown>, TResponse>(path: string, body: TRequest, onResponse?: (headers: Headers) => void): Promise<TResponse> {
   const isBrowser = typeof window !== "undefined";
   const serverPath = path.replace(/^\//, "");
@@ -480,7 +486,7 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(pat
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    throw new Error(`Request failed ${res.status}`);
+    throw new ApiResponseError(res.status);
   }
   onResponse?.(res.headers);
   return (await res.json()) as TResponse;

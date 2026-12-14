@@ -2,15 +2,17 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useCart } from '../lib/cart_context';
+import { formatSaleAmount } from '../lib/sale-terms';
 import { getSession, setSession as persistSession, Session, sessionEventName } from '../lib/session';
 import UserProfile from './UserProfile';
 import { AppearanceNavigation, useStoreAppearance } from './StoreAppearance';
 
 interface HeaderProps {
   onSearch?: (query: string) => void;
+  sticky?: boolean;
 }
 
-const Header: React.FC<HeaderProps> = ({ onSearch }) => {
+const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [session, setSessionState] = useState<Session>(null);
   const router = useRouter();
@@ -78,9 +80,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
       backgroundColor: appearance ? 'var(--appearance-surface)' : '#fff',
       borderBottom: '1px solid #e5e7eb',
       padding: '12px 0',
-      position: 'sticky',
-      top: 0,
-      zIndex: 100
+      ...(sticky ? { position: 'sticky', top: 0, zIndex: 100 } : {})
     }}>
       <div className="storefront-header-row" style={{
         maxWidth: 1200,
@@ -170,7 +170,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch }) => {
                   {itemCount} {itemCount === 1 ? 'товар' : itemCount < 5 ? 'товара' : 'товаров'}
                 </span>
                 <span style={{ color: '#6b7280' }}>
-                  {totalSum.toLocaleString('ru-RU')} ₽
+                  {formatSaleAmount(totalSum)}
                 </span>
               </div>
             )}

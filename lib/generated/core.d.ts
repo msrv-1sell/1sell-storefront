@@ -31,7 +31,7 @@ export interface paths {
     get: operations["listOrders"];
     /**
      * Создать заказ
-     * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ.
+     * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ, в том числе после истечения принятой котировки СДЭК. Для carrier передаются shipping_quote_id и pickup_point_code; Core сверяет позиции, количество, условия магазина и пункт, рассчитывает итог по актуальным ценам и подписанной стоимости доставки.
      */
     post: operations["createOrder"];
   };
@@ -42,6 +42,17 @@ export interface paths {
   "/meta/sale-terms": {
     /** Получить действующую оферту и способы получения заказа */
     get: operations["getSaleTermsConfig"];
+  };
+  "/checkout/providers": {
+    /** Получить доступные тестовые способы оплаты и доставки магазина */
+    get: operations["getCheckoutProviders"];
+  };
+  "/checkout/shipping/quote": {
+    /**
+     * Рассчитать тестовую доставку СДЭК до пункта выдачи
+     * @description Пункт выдачи, стоимость в RUB и срок относятся к этому магазину, составу заказа и текущей оферте. При истечении срока запросите новую котировку.
+     */
+    post: operations["quoteCheckoutShipping"];
   };
   "/meta/appearance": {
     /** Read the requested storefront's published appearance */
@@ -153,8 +164,15 @@ export interface paths {
     /** Отвязать медиа URL (product/offer) и при необходимости удалить объект */
     post: operations["deleteMedia"];
   };
-  "/exports/orders": {
-    /** Export orders with cursor pagination */
+  "/integrations/orders": {
+    /**
+     * Дельта заказов для интеграций ERP
+     * @description Требуется активный интеграционный Bearer-ключ read или readwrite, привязанный к действующему магазину. Магазин определяется по ключу. Выдача содержит только текущие версии заказов со временем обновления и их сохранённые позиции, без сведений о покупателе. В начале прохода Core фиксирует включительную верхнюю границу watermark в UTC. Страницы идут по (updated_at, id) в порядке возрастания. Изменения с updated_at позже watermark относятся к следующему проходу. Это проход по текущим версиям, поэтому клиент сохраняет watermark только после успешной последней страницы, начинает следующий проход с перекрытием 2–5 минут и повторно применяет записи идемпотентно.
+     */
+    get: operations["listIntegrationOrders"];
+  };
+  "/orders/export": {
+    /** Legacy order export in JSON or CSV */
     get: operations["exportOrders"];
   };
   "/auth/me": {
@@ -433,6 +451,13 @@ export interface paths {
      */
     get: operations["listSellerPaymentDiscrepancies"];
   };
+  "/seller/shops/{tenant_id}/checkout-providers": {
+    /**
+     * Получить состояние настроек тестовых провайдеров магазина
+     * @description Требуется integrations.manage. Проверяется локальная конфигурация магазина.
+     */
+    get: operations["getSellerCheckoutProviders"];
+  };
   "/seller/shops/{tenant_id}/orders/detail": {
     /**
      * Получить сведения о заказе в кабинете продавца
@@ -671,6 +696,52 @@ export interface components {
         pickup: string | null;
       };
     };
+    CheckoutProviders: {
+      /** @enum {string|null} */
+      payment: "yookassa-test" | null;
+      shipping: {
+          /** @enum {string} */
+          id: "cdek";
+          cities: {
+              code: number;
+              name: string;
+            }[];
+        }[];
+    };
+    CheckoutShippingRequest: {
+      /** @enum {string} */
+      provider: "cdek";
+      city_code: number;
+      items: {
+          offer_id: string;
+          qty: number;
+        }[];
+    };
+    CheckoutShippingQuote: {
+      /** @enum {string} */
+      provider: "cdek";
+      /** @description Непрозрачная котировка Core. */
+      quote_id: string;
+      /** Format: date-time */
+      expires_at: string;
+      fee: string;
+      /** @enum {string} */
+      currency: "RUB";
+      min_days: number;
+      max_days: number;
+      points: {
+          code: string;
+          address: string;
+        }[];
+    };
+    SellerCheckoutProviders: {
+      providers: ({
+          /** @enum {string} */
+          id: "yookassa" | "cdek";
+          /** @enum {string} */
+          status: "disabled" | "test" | "misconfigured";
+        })[];
+    };
     OrderCreateRequest: {
       id?: string;
       /**
@@ -688,7 +759,11 @@ export interface components {
        * @description Обязателен на SaaS-витрине с опубликованными способами получения.
        * @enum {string}
        */
-      fulfillment_method?: "delivery" | "pickup";
+      fulfillment_method?: "delivery" | "pickup" | "carrier";
+      /** @description Обязателен для carrier. */
+      shipping_quote_id?: string;
+      /** @description Обязателен для carrier. */
+      pickup_point_code?: string;
       shipping_address_id?: number;
       shipping?: {
         address: {
@@ -874,9 +949,15 @@ export interface components {
       guest_phone: string | null;
       shipping: ({
         /** @enum {string|null} */
-        method: "delivery" | "pickup" | null;
-        address: string | null;
+        method: "delivery" | "pickup" | "carrier" | null;
+        /** @description Объект пункта выдачи для carrier и прежняя строка для других способов. */
+        address: OneOf<[string | null, {
+          display: string;
+        }]>;
         fee: string | null;
+        /** @enum {string} */
+        provider?: "cdek";
+        pickup_point_code?: string;
       }) | null;
       items: ({
           offer_id: string;
@@ -964,6 +1045,47 @@ export interface components {
     Price: external["../schemas/dto/price.yaml"];
     Stock: external["../schemas/dto/stock.yaml"];
     OrderItem: external["../schemas/dto/order_item.yaml"];
+    IntegrationOrderItem: {
+      offer_id: string;
+      /**
+       * @description Сохранённое количество в единицах офера, три знака после точки.
+       * @example 2.500
+       */
+      qty: string;
+      /**
+       * @description Сохранённая цена единицы в валюте заказа. Null, если цена не сохранена.
+       * @example 125.20
+       */
+      price: string | null;
+    };
+    IntegrationOrder: {
+      id: string;
+      /**
+       * Format: date-time
+       * @description Сохранённое время обновления в UTC.
+       */
+      updated_at: string;
+      status: string;
+      channel: string | null;
+      /**
+       * @description Сохранённый итог заказа. Может включать доставку. Null, если итог не сохранён.
+       * @example 350.50
+       */
+      total: string | null;
+      /** @description Сохранённая валюта checkout из резерва или связанного агентского предложения. Для заказа без такого снимка возвращается null. */
+      currency: string | null;
+      items: components["schemas"]["IntegrationOrderItem"][];
+    };
+    IntegrationOrdersPage: {
+      orders: components["schemas"]["IntegrationOrder"][];
+      /** @description Null на последней странице. */
+      next_cursor: string | null;
+      /**
+       * Format: date-time
+       * @description Включительная верхняя граница UTC. Одинакова для всех страниц одного прохода.
+       */
+      watermark: string;
+    };
     Order: external["../schemas/dto/order.yaml"];
     Channel: external["../schemas/dto/channel.yaml"];
     BatchResult: external["../schemas/dto/batch_result.yaml"];
@@ -1730,7 +1852,7 @@ export interface operations {
   };
   /**
    * Создать заказ
-   * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ.
+   * @description В режиме SaaS витрина использует проверенный домен и цены Core. Гостевой заказ допускается. При активной оферте нужна её принятая версия. Один ключ идемпотентности возвращает исходный заказ, в том числе после истечения принятой котировки СДЭК. Для carrier передаются shipping_quote_id и pickup_point_code; Core сверяет позиции, количество, условия магазина и пункт, рассчитывает итог по актуальным ценам и подписанной стоимости доставки.
    */
   createOrder: {
     parameters: {
@@ -1756,7 +1878,7 @@ export interface operations {
           "application/json": components["schemas"]["OrderCreated"];
         };
       };
-      /** @description Конфликт версии оферты или ключа идемпотентности. */
+      /** @description Конфликт оферты, ключа идемпотентности, котировки доставки или пункта выдачи. */
       409: {
         content: never;
       };
@@ -1816,6 +1938,62 @@ export interface operations {
       };
       /** @description Неизвестный домен витрины в режиме SaaS. */
       404: {
+        content: never;
+      };
+    };
+  };
+  /** Получить доступные тестовые способы оплаты и доставки магазина */
+  getCheckoutProviders: {
+    responses: {
+      /** @description Локальная конфигурация магазина. Без профилей payment равен null и shipping пуст. */
+      200: {
+        headers: {
+          "Cache-Control"?: "no-store";
+        };
+        content: {
+          "application/json": components["schemas"]["CheckoutProviders"];
+        };
+      };
+      /** @description Неизвестный домен витрины в режиме SaaS. */
+      404: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Рассчитать тестовую доставку СДЭК до пункта выдачи
+   * @description Пункт выдачи, стоимость в RUB и срок относятся к этому магазину, составу заказа и текущей оферте. При истечении срока запросите новую котировку.
+   */
+  quoteCheckoutShipping: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CheckoutShippingRequest"];
+      };
+    };
+    responses: {
+      /** @description Краткосрочная подписанная котировка с доступными пунктами выдачи. */
+      200: {
+        headers: {
+          "Cache-Control"?: "no-store";
+        };
+        content: {
+          "application/json": components["schemas"]["CheckoutShippingQuote"];
+        };
+      };
+      /** @description Неизвестный домен витрины в режиме SaaS. */
+      404: {
+        content: never;
+      };
+      /** @description Некорректные данные или недоступный тариф, город, товар либо пункт выдачи. */
+      422: {
+        content: never;
+      };
+      /** @description Исчерпан лимит расчётов для магазина. */
+      429: {
+        content: never;
+      };
+      /** @description Тестовый провайдер временно недоступен. */
+      503: {
         content: never;
       };
     };
@@ -2351,22 +2529,74 @@ export interface operations {
       };
     };
   };
-  /** Export orders with cursor pagination */
+  /**
+   * Дельта заказов для интеграций ERP
+   * @description Требуется активный интеграционный Bearer-ключ read или readwrite, привязанный к действующему магазину. Магазин определяется по ключу. Выдача содержит только текущие версии заказов со временем обновления и их сохранённые позиции, без сведений о покупателе. В начале прохода Core фиксирует включительную верхнюю границу watermark в UTC. Страницы идут по (updated_at, id) в порядке возрастания. Изменения с updated_at позже watermark относятся к следующему проходу. Это проход по текущим версиям, поэтому клиент сохраняет watermark только после успешной последней страницы, начинает следующий проход с перекрытием 2–5 минут и повторно применяет записи идемпотентно.
+   */
+  listIntegrationOrders: {
+    parameters: {
+      query?: {
+        /** @description Исключительная нижняя граница updated_at. RFC 3339 в UTC (Z или +00:00), до шести знаков долей секунды. На первой странице можно опустить для полного прохода. При передаче курсора можно опустить или повторить неизменное значение. */
+        updated_since?: string;
+        limit?: number;
+        /** @description Непрозрачный next_cursor предыдущей страницы того же прохода и магазина. */
+        cursor?: string;
+      };
+    };
+    responses: {
+      /** @description Страница заказов, включая пустую */
+      200: {
+        headers: {
+          /** @description Обслуживается с private, no-store. */
+          "Cache-Control"?: string;
+        };
+        content: {
+          "application/json": components["schemas"]["IntegrationOrdersPage"];
+        };
+      };
+      /** @description Неверная нижняя граница или неверный, изменённый либо чужой курсор */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Требуется действующий интеграционный ключ с привязкой к магазину */
+      401: {
+        content: never;
+      };
+      /** @description До чтения заказов допускаются только роли read и readwrite */
+      403: {
+        content: never;
+      };
+      /** @description Неверный limit */
+      422: {
+        content: never;
+      };
+      /** @description Подписание курсоров не настроено на сервере */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /** Legacy order export in JSON or CSV */
   exportOrders: {
     parameters: {
       query?: {
         format?: "csv" | "json";
         cursor?: string;
         limit?: number;
+        /** @description Исключительная нижняя граница времени обновления. */
+        updated_since?: string;
+        /** @description Точное совпадение ID заказа. */
+        order_id?: string;
       };
     };
     responses: {
       /** @description Exported data */
       200: {
         headers: {
-          /** @description attachment filename for csv */
-          "Content-Disposition"?: string;
-          "X-Next-Updated-Since"?: string;
+          /** @description Курсор следующей страницы в JSON при наличии следующих записей. */
+          "X-Next-Cursor"?: string;
         };
         content: {
           "application/json": components["schemas"]["Order"][];
@@ -3926,6 +4156,36 @@ export interface operations {
       };
       /** @description Некорректный фильтр */
       422: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить состояние настроек тестовых провайдеров магазина
+   * @description Требуется integrations.manage. Проверяется локальная конфигурация магазина.
+   */
+  getSellerCheckoutProviders: {
+    parameters: {
+      path: {
+        tenant_id: string;
+      };
+    };
+    responses: {
+      /** @description Состояние настроек ЮKassa и СДЭК. */
+      200: {
+        headers: {
+          "Cache-Control"?: "no-store";
+        };
+        content: {
+          "application/json": components["schemas"]["SellerCheckoutProviders"];
+        };
+      };
+      /** @description Требуется сессия продавца. */
+      401: {
+        content: never;
+      };
+      /** @description Нет права integrations.manage для магазина. */
+      403: {
         content: never;
       };
     };

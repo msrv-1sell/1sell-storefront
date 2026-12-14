@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 
-VERSION = "0.1.37"
+VERSION = "0.1.39"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "lib/generated/core.d.ts"
@@ -23,6 +23,11 @@ OPERATIONS = {
     "/agent-checkout/quotes/{quote_id}/confirm": ("post",),
     "/agent-checkout/quotes/{quote_id}/purchase": ("get", "post"),
     "/account/orders": ("get",),
+    "/checkout/providers": ("get",),
+    "/checkout/shipping/quote": ("post",),
+    "/orders": ("post",),
+    "/integrations/orders": ("get",),
+    "/orders/export": ("get",),
     "/orders/{order_id}": ("get",),
     "/orders/{order_id}/cancel": ("post",),
     "/orders/{order_id}/checkout/payment": ("get", "post"),
@@ -33,6 +38,7 @@ OPERATIONS = {
     "/payments/refunds/{id}": ("get",),
     "/cart": ("get", "delete"),
     SELLER + "/orders/detail": ("get",),
+    SELLER + "/checkout-providers": ("get",),
     SELLER + "/synchronizations/detail": ("get",),
     SELLER + "/assistant/report/sync": ("post",),
     SELLER + "/payment-discrepancies": ("get",),
@@ -159,6 +165,106 @@ def validate_operations(document):
     def parameters(path, method, location):
         items = paths[path].get("parameters", []) + paths[path][method].get("parameters", [])
         return {detail["name"]: detail for item in items if (detail := internal(item)).get("in") == location}
+
+    providers_path = "/checkout/providers"
+    quote_path = "/checkout/shipping/quote"
+    seller_providers_path = SELLER + "/checkout-providers"
+    for path, method in ((providers_path, "get"), (quote_path, "post"), (seller_providers_path, "get")):
+        operation = paths[path][method]
+        security = [{"buyerBearer": []}] if path == seller_providers_path else []
+        constraints(operation, f"{method.upper()} {path}", security=security)
+        success = responses(operation, path, "200")["200"]
+        constraints(success["headers"]["Cache-Control"]["schema"], f"{path} Cache-Control", enum=["no-store"])
+
+    def exact_fields(schema, label, *names):
+        fields, required = schema_fields(schema)
+        expect(set(fields) == required == set(names), f"{label} public fields changed")
+        constraints(internal(schema), label, additionalProperties=False)
+        return fields
+
+    public = exact_fields(response(providers_path), "Checkout providers", "payment", "shipping")
+    constraints(public["payment"], "Checkout payment", nullable=True, enum=["yookassa-test", None])
+    carrier = exact_fields(public["shipping"]["items"], "Checkout carrier", "id", "cities")
+    constraints(carrier["id"], "Checkout carrier id", enum=["cdek"])
+    city = exact_fields(carrier["cities"]["items"], "Checkout city", "code", "name")
+    constraints(city["code"], "Checkout city code", type="integer", minimum=1)
+    constraints(city["name"], "Checkout city name", type="string")
+
+    quote_operation = paths[quote_path]["post"]
+    responses(quote_operation, quote_path, "200", "422", "429", "503")
+    quote_body = exact_fields(json_schema(quote_operation["requestBody"]),
+                              "Quote request", "provider", "city_code", "items")
+    constraints(quote_body["provider"], "Quote provider", enum=["cdek"])
+    constraints(quote_body["city_code"], "Quote city", type="integer", minimum=1)
+    constraints(quote_body["items"], "Quote items", minItems=1, maxItems=100)
+    item = exact_fields(quote_body["items"]["items"], "Quote item", "offer_id", "qty")
+    constraints(item["offer_id"], "Quote offer", type="string", minLength=1, maxLength=64)
+    constraints(item["qty"], "Quote quantity", type="number", multipleOf=1, minimum=1, maximum=100)
+    quote = exact_fields(response(quote_path, "post"), "Quote response",
+                         "provider", "quote_id", "expires_at", "fee", "currency", "min_days", "max_days", "points")
+    constraints(quote["provider"], "Quote response provider", enum=["cdek"])
+    constraints(quote["quote_id"], "Quote ID", type="string")
+    constraints(quote["currency"], "Quote currency", enum=["RUB"])
+    constraints(quote["fee"], "Quote fee", type="string", pattern=r"^[0-9]+\.[0-9]{2}$")
+    constraints(quote["expires_at"], "Quote expiry", type="string", format="date-time")
+    for days in ("min_days", "max_days"):
+        constraints(quote[days], f"Quote {days}", type="integer", minimum=0)
+    point = exact_fields(quote["points"]["items"], "Quote pickup point", "code", "address")
+    constraints(point["code"], "Pickup code", type="string", minLength=1, maxLength=64)
+    constraints(point["address"], "Pickup address", type="string", minLength=1, maxLength=512)
+
+    order_operation = paths["/orders"]["post"]
+    responses(order_operation, "Create order", "201", "409", "422")
+    order_fields, required = schema_fields(json_schema(order_operation["requestBody"]))
+    expect(required == {"items"}, "Carrier fields must stay optional for other fulfillment methods")
+    expect({"shipping", "shipping_address_id", "shipping_quote_id", "pickup_point_code"} <= order_fields.keys(),
+           "Existing addresses and carrier pickup fields must coexist")
+    constraints(order_fields["fulfillment_method"], "Order fulfillment", enum=["delivery", "pickup", "carrier"])
+    constraints(order_fields["shipping_quote_id"], "Order quote ID", type="string", minLength=1)
+    constraints(order_fields["pickup_point_code"], "Order pickup code", type="string", minLength=1, maxLength=64)
+    seller_checkout = exact_fields(response(seller_providers_path), "Seller providers", "providers")
+    provider = exact_fields(seller_checkout["providers"]["items"], "Seller provider", "id", "status")
+    constraints(provider["id"], "Seller provider id", enum=["yookassa", "cdek"])
+    constraints(provider["status"], "Seller provider status", enum=["disabled", "test", "misconfigured"])
+    responses(paths[seller_providers_path]["get"], seller_providers_path, "401", "403")
+    shipping = internal(response(SELLER + "/orders/detail"))["properties"]["shipping"]["properties"]
+    constraints(shipping["method"], "Seller shipping", enum=["delivery", "pickup", "carrier", None])
+    constraints(shipping["provider"], "Seller shipping provider", enum=["cdek"])
+    expect({"address", "fee", "pickup_point_code"} <= shipping.keys(), "Carrier detail fields are missing")
+
+    integrations = "/integrations/orders"
+    operation = paths[integrations]["get"]
+    expect(operation.get("security") == [{"bearerAuth": []}], f"GET {integrations} requires Bearer authentication")
+    success = responses(operation, f"GET {integrations}", "200", "400", "401", "403", "422", "503")["200"]
+    constraints(internal(success["headers"]["Cache-Control"])["schema"], "IntegrationOrders cache header", type="string")
+    query = parameters(integrations, "get", "query")
+    expect(set(query) == {"updated_since", "limit", "cursor"}, f"GET {integrations} has unexpected parameters")
+    constraints(query["updated_since"]["schema"], f"{integrations} updated_since", type="string", format="date-time")
+    constraints(query["limit"]["schema"], f"{integrations} limit", type="integer", minimum=1, maximum=1000, default=100)
+    constraints(query["cursor"]["schema"], f"{integrations} cursor", type="string", maxLength=1024)
+    page = internal(response(integrations))
+    constraints(page, "IntegrationOrdersPage", type="object", additionalProperties=False)
+    expect(set(page["required"]) == set(page["properties"]) == {"orders", "next_cursor", "watermark"},
+           "IntegrationOrdersPage must describe orders, cursor and watermark")
+    page_fields = page["properties"]
+    constraints(page_fields["next_cursor"], "IntegrationOrdersPage.next_cursor", type="string", nullable=True, maxLength=1024)
+    constraints(page_fields["watermark"], "IntegrationOrdersPage.watermark", type="string", format="date-time")
+    constraints(page_fields["orders"], "IntegrationOrdersPage.orders", type="array", maxItems=1000)
+    order = internal(page_fields["orders"]["items"])
+    item = internal(order["properties"]["items"]["items"])
+    for label, model, names in (
+        ("IntegrationOrder", order, {"id", "updated_at", "status", "channel", "total", "currency", "items"}),
+        ("IntegrationOrderItem", item, {"offer_id", "qty", "price"}),
+    ):
+        constraints(model, label, type="object", additionalProperties=False)
+        expect(set(model["required"]) == set(model["properties"]) == names, f"{label} has unexpected fields")
+    money = r"^-?[0-9]+\.[0-9]{2}$"
+    constraints(order["properties"]["updated_at"], "IntegrationOrder.updated_at", type="string", format="date-time")
+    constraints(order["properties"]["total"], "IntegrationOrder.total", type="string", nullable=True, pattern=money)
+    constraints(order["properties"]["currency"], "IntegrationOrder.currency", type="string", nullable=True,
+                pattern=r"^[A-Z]{3}$")
+    constraints(item["properties"]["price"], "IntegrationOrderItem.price", type="string", nullable=True, pattern=money)
+    constraints(item["properties"]["qty"], "IntegrationOrderItem.qty", type="string", pattern=r"^-?[0-9]+\.[0-9]{3}$")
 
     batch = "/orders/statuses:batch"
     expect("post" not in paths[batch], f"{batch} must describe the implemented PATCH method")
@@ -304,7 +410,7 @@ def main() -> None:
 
         output = directory / "core.d.ts"
         subprocess.run(
-            ["npm", "exec", "--no", "--", "openapi-typescript", str(contract),
+            ["node", str(ROOT / "node_modules/openapi-typescript/bin/cli.js"), str(contract),
              "-o", str(output)],
             cwd=ROOT,
             check=True,
