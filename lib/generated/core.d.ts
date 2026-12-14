@@ -440,6 +440,18 @@ export interface paths {
     /** Получить тариф, квоты и расход помощника магазина */
     get: operations["getSellerHostingSummary"];
   };
+  "/seller/shops/{tenant_id}/hosting/invoices": {
+    /** Выставить счёт Pro за месяц или год по точной котировке */
+    post: operations["createSellerProInvoice"];
+  };
+  "/seller/shops/{tenant_id}/hosting/ai-pack-invoices": {
+    /** Выставить счёт на пакет токенов по точному предложению */
+    post: operations["createSellerAiPackInvoice"];
+  };
+  "/internal/v1/billing/tenants/{tenant_id}/ai-pack-invoices/{invoice_id}/receipt": {
+    /** Подтвердить оплату пакета по уникальной операции банка */
+    post: operations["confirmOperatorAiPackReceipt"];
+  };
   "/internal/v1/billing/tenants/{tenant_id}/ai-usage": {
     /** Получить учёт помощника за календарный месяц UTC */
     get: operations["getOperatorAiUsage"];
@@ -681,25 +693,13 @@ export interface components {
       sku_limit: number | null;
       /** Format: date-time */
       period_end: string | null;
-      invoices: ({
-          external_number: string;
-          /** @enum {string} */
-          plan: "free" | "pro" | "enterprise";
-          amount_kopecks: string;
-          /** Format: date-time */
-          period_start: string;
-          /** Format: date-time */
-          period_end: string;
-          /** @enum {string} */
-          period_status: "unpaid" | "scheduled" | "active" | "expired";
-        })[];
-      pro_quote: {
-        amount_kopecks: string;
-        /** Format: date-time */
-        period_start: string;
-        /** Format: date-time */
-        period_end: string;
-      } | null;
+      invoices: components["schemas"]["SellerHostingInvoice"][];
+      pro_quote: components["schemas"]["NullableProHostingQuote"];
+      pro_annual_quote?: components["schemas"]["NullableProHostingQuote"];
+      assistant_details?: components["schemas"]["AssistantBudgetDetails"];
+      ai_pack_offers?: components["schemas"]["AiPackOffer"][];
+      /** @description До 20 последних счетов магазина. */
+      ai_pack_invoices?: components["schemas"]["AiPackInvoice"][];
       ai_usage: components["schemas"]["AiUsageTotals"];
       assistant_budget: {
         limit: string;
@@ -707,6 +707,74 @@ export interface components {
         reserved: string;
         remaining: string;
       };
+    };
+    SellerHostingInvoice: {
+      external_number: string;
+      /** @enum {string} */
+      plan: "free" | "pro" | "enterprise";
+      amount_kopecks: string;
+      /** Format: date-time */
+      period_start: string;
+      /** Format: date-time */
+      period_end: string;
+      /** @enum {string} */
+      period_status: "unpaid" | "scheduled" | "active" | "expired";
+    };
+    ProHostingQuote: {
+      amount_kopecks: string;
+      /** Format: date-time */
+      period_start: string;
+      /** Format: date-time */
+      period_end: string;
+    };
+    NullableProHostingQuote: {
+      amount_kopecks: string;
+      /** Format: date-time */
+      period_start: string;
+      /** Format: date-time */
+      period_end: string;
+    } | null;
+    AssistantBudgetDetails: {
+      included_limit: components["schemas"]["TariffCounter"];
+      included_remaining: components["schemas"]["TariffCounter"];
+      pack_remaining: components["schemas"]["TariffCounter"];
+      reservation_tokens: components["schemas"]["TariffCounter"];
+      estimate_tokens: components["schemas"]["TariffCounter"];
+      estimated_requests: components["schemas"]["TariffCounter"];
+    };
+    TariffCounter: string;
+    AiPackOffer: {
+      code: string;
+      tokens: string;
+      amount_kopecks: string;
+    };
+    CreateAiPackInvoice: {
+      /** Format: uuid */
+      request_id: string;
+      code: string;
+      tokens: string;
+      amount_kopecks: string;
+    };
+    AiPackInvoice: {
+      /** Format: uuid */
+      id: string;
+      external_number: string;
+      code: string;
+      tokens: string;
+      amount_kopecks: string;
+      /** @enum {string} */
+      status: "issued" | "paid";
+      /** Format: date-time */
+      paid_at: string | null;
+    };
+    AiPackReceiptConfirmation: {
+      bank_operation_id: string;
+      amount_kopecks: string;
+      /**
+       * @default RUB
+       * @enum {string}
+       */
+      currency?: "RUB";
     };
     OrderStatusUpdate: {
       id: string;
@@ -4368,6 +4436,122 @@ export interface operations {
       };
       /** @description Нет права billing.manage */
       403: {
+        content: never;
+      };
+    };
+  };
+  /** Выставить счёт Pro за месяц или год по точной котировке */
+  createSellerProInvoice: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ProHostingQuote"];
+      };
+    };
+    responses: {
+      /** @description Созданный счёт или точный повтор */
+      201: {
+        content: {
+          "application/json": components["schemas"]["SellerHostingInvoice"];
+        };
+      };
+      /** @description Требуется сессия продавца */
+      401: {
+        content: never;
+      };
+      /** @description Требуется право владельца billing.manage */
+      403: {
+        content: never;
+      };
+      /** @description Опция доступна только в SaaS */
+      404: {
+        content: never;
+      };
+      /** @description Котировка изменилась или на этот период уже выставлен другой счёт */
+      409: {
+        content: never;
+      };
+      /** @description Некорректная котировка */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /** Выставить счёт на пакет токенов по точному предложению */
+  createSellerAiPackInvoice: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateAiPackInvoice"];
+      };
+    };
+    responses: {
+      /** @description Созданный счёт или точный повтор */
+      201: {
+        content: {
+          "application/json": components["schemas"]["AiPackInvoice"];
+        };
+      };
+      /** @description Требуется сессия продавца */
+      401: {
+        content: never;
+      };
+      /** @description Требуется право владельца billing.manage */
+      403: {
+        content: never;
+      };
+      /** @description Продажи выключены */
+      409: {
+        content: never;
+      };
+      /** @description Некорректные данные счёта */
+      422: {
+        content: never;
+      };
+    };
+  };
+  /** Подтвердить оплату пакета по уникальной операции банка */
+  confirmOperatorAiPackReceipt: {
+    parameters: {
+      path: {
+        tenant_id: string;
+        invoice_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AiPackReceiptConfirmation"];
+      };
+    };
+    responses: {
+      /** @description Оплаченный счёт или точный повтор */
+      200: {
+        content: {
+          "application/json": components["schemas"]["AiPackInvoice"];
+        };
+      };
+      /** @description Требуется токен оператора биллинга */
+      401: {
+        content: never;
+      };
+      /** @description Счёт отсутствует в этом магазине или опция недоступна */
+      404: {
+        content: never;
+      };
+      /** @description Не совпадает сумма */
+      409: {
+        content: never;
+      };
+      /** @description Некорректные данные оплаты */
+      422: {
         content: never;
       };
     };

@@ -53,7 +53,7 @@ Node.js закреплён в `.nvmrc`. CI устанавливает завис
 проверяет OpenAPI, запускает Jest и TypeScript, собирает приложение и проверяет
 агентский чекаут в Chromium с тестовыми ответами API и платёжного провайдера.
 
-`python3 scripts/validate_openapi.py` проверяет [Core OpenAPI 0.1.42](contracts/http/core.openapi.yaml),
+`python3 scripts/validate_openapi.py` проверяет [Core OpenAPI 0.1.43](contracts/http/core.openapi.yaml),
 локальные ссылки, операции и совпадение с сохранёнными типами. CI использует файлы
 этого репозитория и установленные зависимости. Для обновления контракта возьмите
 OpenAPI и дерево DTO из одного снимка Core, обновите закреплённую версию валидатора,

@@ -34,6 +34,10 @@ let layoutResponse: unknown
 let appearanceStatus: number
 let orders: Record<string, unknown>[]
 let paymentPosts: number
+let assistantEnabled: boolean
+let assistantReply: { status: number; body: unknown }
+let assistantPosts: number
+const privateBilling = { assistant_budget: { remaining: '12345' }, ai_pack_offers: [{ amount_kopecks: '29000' }] }
 const core = createServer(async (req, res) => {
   const send = (status: number, body: unknown) =>
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
@@ -47,6 +51,14 @@ const core = createServer(async (req, res) => {
     return req.headers.host === 'localhost'
       ? send(200, { version: null, settings: null, layout: 'standard' })
       : send(appearanceStatus, layoutResponse)
+  }
+  if (path === '/api/v1/assistant/search') {
+    if (req.method === 'POST') {
+      assistantPosts++
+      return send(assistantReply.status, assistantReply.body)
+    }
+    const enabled = req.headers.host !== 'localhost' && assistantEnabled
+    return send(200, { enabled, ...privateBilling })
   }
   if (path === '/api/v1/meta/sale-terms') return send(200, seller)
   if (path === '/api/v1/meta/address-config') return send(200, { enabled: false })
@@ -101,6 +113,9 @@ test.beforeEach(async ({ context, baseURL }) => {
   items = []
   orders = []
   paymentPosts = 0
+  assistantEnabled = false
+  assistantReply = { status: 200, body: { shopping: true, items: [] } }
+  assistantPosts = 0
   layoutResponse = { version: 'published-layout', settings, layout: 'editorial' }
   appearanceStatus = 200
   await context.route('**/*', route => {
@@ -209,4 +224,83 @@ test('standard остаётся доступен при откате, старо
   expect((await failed).status()).toBe(503)
   await expect(page.getByRole('heading', { level: 1, name: 'Каталог' })).toBeVisible()
   await expect(page.getByRole('link', { name: product.title, exact: true })).toBeVisible()
+})
+
+test('после исчерпания ИИ каталог, выбранный SKU и гостевой заказ доступны на 390 px', async ({ page, context }, info) => {
+  assistantEnabled = true
+  assistantReply = { status: 429, body: { error: { code: 'ai_token_limit_reached', details: privateBilling } } }
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.goto('/catalog')
+  const assistant = page.getByRole('region', { name: 'Помощник по подбору товаров' })
+  const query = assistant.getByRole('textbox', { name: 'Что ищете?' })
+  const submit = assistant.getByRole('button', { name: 'Подобрать товары' })
+  await query.fill('Синий рюкзак')
+  const rejected = page.waitForResponse(response => response.url().endsWith('/api/assistant') && response.request().method() === 'POST')
+  await submit.click()
+  const response = await rejected
+  expect(response.status()).toBe(429)
+  expect(await response.json()).toEqual({ error: { code: 'ai_token_limit_reached' } })
+  await expect(assistant).toContainText('Лимит ИИ-помощника исчерпан')
+  await expect(assistant).not.toContainText(/токен|купить|пакет|12345|29000/i)
+  await expect(submit).toBeDisabled()
+  await expect(query).toBeDisabled()
+  await assertWidth(page, 390)
+  await page.screenshot({ fullPage: true, path: info.outputPath('assistant-exhausted-390.png') })
+  await assistant.getByRole('link', { name: 'Перейти к товарам каталога' }).press('Enter')
+  await expect(page).toHaveURL(/#catalog-results$/)
+  await expect(page.locator('#catalog-results')).toBeFocused()
+  await page.getByRole('link', { name: product.title, exact: true }).click()
+  await page.getByRole('button', { name: /Синий/ }).click()
+  await page.getByRole('button', { name: 'В корзину', exact: true }).click()
+  await expect.poll(() => items).toMatchObject([{ offer_id: 'blue-offer', qty: 1 }])
+  await page.goto('/checkout')
+  await page.getByLabel('Имя', { exact: true }).fill('Синтетический покупатель')
+  await page.getByLabel('Email', { exact: true }).fill('buyer@example.test')
+  await page.getByRole('radio', { name: 'Самовывоз' }).check()
+  await page.getByRole('checkbox', { name: /Принимаю оферту/ }).check()
+  await page.getByRole('button', { name: 'Создать заказ' }).click()
+  await expect(page.getByText('К оплате 1250.50 RUB')).toBeVisible()
+  expect(orders).toHaveLength(1)
+  expect(orders[0]).toMatchObject({ items: [{ offer_id: 'blue-offer', qty: 1 }] })
+  expect(paymentPosts).toBe(0)
+  expect(assistantPosts).toBe(1)
+
+  const other = await context.newPage()
+  const assistantStatus = other.waitForResponse(reply => reply.url().endsWith('/api/assistant'))
+  await other.goto(otherOrigin)
+  expect(await (await assistantStatus).json()).toEqual({ enabled: false })
+  await expect(other.getByRole('region', { name: 'Помощник по подбору товаров' })).toHaveCount(0)
+  await expect(other.getByRole('link', { name: product.title, exact: true })).toBeVisible()
+})
+
+test('временные отказы ИИ допускают ручной повтор, а отключение оставляет каталог', async ({ page }) => {
+  assistantEnabled = true
+  await page.goto('/catalog')
+  const assistant = page.getByRole('region', { name: 'Помощник по подбору товаров' })
+  const query = assistant.getByRole('textbox', { name: 'Что ищете?' })
+  const submit = assistant.getByRole('button', { name: 'Подобрать товары' })
+  await query.fill('Синий рюкзак')
+  for (const [status, code, message] of [
+    [429, 'rate_limited', 'Слишком много запросов'],
+    [502, 'assistant_model_unavailable', 'Помощник временно недоступен'],
+  ] as const) {
+    assistantReply = { status, body: { error: { code, details: privateBilling } } }
+    await submit.click()
+    await expect(assistant).toContainText(message)
+    await expect(submit).toBeEnabled()
+    await expect(query).toHaveValue('Синий рюкзак')
+    await expect(assistant.getByRole('link', { name: 'Перейти к товарам каталога' })).toBeVisible()
+  }
+  assistantReply = { status: 200, body: { shopping: true, items: [
+    { product_id: product.id, offer_id: 'blue-offer', title: product.title, amount_kopecks: 125050, available_quantity: 4 },
+  ] } }
+  await submit.click()
+  await expect(assistant.getByRole('link', { name: product.title })).toHaveAttribute('href', '/product/product-0?offer=blue-offer')
+  assistantReply = { status: 403, body: { error: { code: 'ai_budget_unavailable', details: privateBilling } } }
+  await submit.click()
+  await expect(assistant).toContainText('Помощник недоступен')
+  await expect(submit).toBeDisabled()
+  await expect(assistant.getByRole('link', { name: product.title })).toHaveCount(0)
+  await expect(page.locator('#catalog-results').getByRole('link', { name: product.title, exact: true })).toBeVisible()
+  expect(assistantPosts).toBe(4)
 })

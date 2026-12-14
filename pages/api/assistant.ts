@@ -1,5 +1,5 @@
-import { sendProxyResponse } from '../../lib/server/proxy-response'
 import { withStore } from '../../lib/server/store-api';
+import { assistantResultSchema, assistantStatusSchema, publicAssistantError } from '../../lib/store-assistant';
 
 export const config = { api: { bodyParser: { sizeLimit: '2kb' } } };
 
@@ -17,11 +17,13 @@ export default withStore(async (req, res, store) => {
       body: req.method === 'POST' ? JSON.stringify(req.body) : undefined,
       signal: AbortSignal.timeout(25000),
     });
-    res.setHeader('Content-Type', 'application/json');
-    const text = await upstream.text()
-    if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
-    return res.status(upstream.status).send(text);
+    if (!upstream.ok) {
+      const body = [403, 404, 429].includes(upstream.status) ? await upstream.json().catch(() => null) : null;
+      return res.status(upstream.status).json({ error: { code: publicAssistantError(upstream.status, body) } });
+    }
+    const schema = req.method === 'GET' ? assistantStatusSchema : assistantResultSchema;
+    return res.status(upstream.status).json(schema.parse(await upstream.json()));
   } catch {
-    return res.status(502).json({ error: 'assistant_unavailable' });
+    return res.status(502).json({ error: { code: 'http_502' } });
   }
 });

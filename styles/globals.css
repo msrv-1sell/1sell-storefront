@@ -285,7 +285,7 @@ label { display: inline-block; margin-bottom: 4px; color: var(--sf-muted); }
 .editorial-catalog .catalog-product-actions button:hover { background: #ece5dc; }
 .editorial-catalog a:focus-visible, .editorial-catalog button:focus-visible,
 .editorial-filters summary:focus-visible, .editorial-hero-link:focus-visible { outline: 2px solid #251e18; outline-offset: 3px; }
-#catalog { scroll-margin-top: 160px; }
+#catalog, #catalog-results { scroll-margin-top: 160px; }
 @media (max-width: 640px) {
   .storefront-header-row { flex-wrap: wrap; gap: 8px; }
   .storefront-search { order: 1; flex-basis: 100%; max-width: none; }

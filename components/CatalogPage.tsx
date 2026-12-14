@@ -275,7 +275,7 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
         </aside>
         
         {/* Правая панель - товары */}
-        <div className="catalog-results">
+        <div className="catalog-results" id="catalog-results" tabIndex={-1}>
           {/* Панель управления */}
           <div className="catalog-controls" style={{
             display: 'flex', 

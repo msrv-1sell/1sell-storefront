@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 
-VERSION = "0.1.42"
+VERSION = "0.1.43"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "lib/generated/core.d.ts"
@@ -17,6 +17,8 @@ SELLER_PROVIDERS = SELLER + "/checkout-providers"
 SELLER_PROVIDER = SELLER_PROVIDERS + "/{provider}"
 SELLER_SHIPMENT = SELLER + "/orders/shipment"
 STOREFRONT_CATALOG = SELLER + "/appearance/storefronts"
+SELLER_HOSTING = SELLER + "/hosting"
+PACK_RECEIPT = "/internal/v1/billing/tenants/{tenant_id}/ai-pack-invoices/{invoice_id}/receipt"
 RETRIES = SELLER + "/assistant/sync-retries"
 MARKETPLACE_CHANNELS = {"ozon", "ozon-sandbox", "wildberries", "wildberries-sandbox",
                         "yandex-market", "yandex-market-test"}
@@ -55,7 +57,10 @@ OPERATIONS = {
     SELLER + "/synchronizations/detail": ("get",),
     SELLER + "/assistant/report/sync": ("post",),
     SELLER + "/payment-discrepancies": ("get",),
-    SELLER + "/hosting": ("get",),
+    SELLER_HOSTING: ("get",),
+    SELLER_HOSTING + "/invoices": ("post",),
+    SELLER_HOSTING + "/ai-pack-invoices": ("post",),
+    PACK_RECEIPT: ("post",),
     RETRIES: ("get",),
     RETRIES + "/preview": ("post",),
     RETRIES + "/{id}/confirm": ("post",),
@@ -541,9 +546,42 @@ def validate_operations(document):
     constraints(retry["properties"]["source"], "Retry source", enum=["cabinet", "mcp"])
     constraints(retry["properties"]["confirmed_at"], "Retry confirmed_at", nullable=True, format="date-time")
 
-    hosting = internal(response(SELLER + "/hosting"))["properties"]["ai_usage"]
+    hosting, hosting_required = schema_fields(response(SELLER_HOSTING))
+    old_hosting_fields = {"pro_quote", "assistant_budget", "ai_usage"}
+    expect(old_hosting_fields <= hosting_required, "Hosting summary must keep the original tariff and budget fields")
+    additions = {"pro_annual_quote", "assistant_details", "ai_pack_offers", "ai_pack_invoices"}
+    expect(additions <= hosting.keys() and additions.isdisjoint(hosting_required),
+           "New hosting fields must permit responses from older Core versions")
+    expect(internal(hosting["pro_quote"]) == internal(hosting["pro_annual_quote"]),
+           "Monthly and annual quotes must have the same shape")
+    constraints(internal(hosting["pro_annual_quote"]), "Annual Pro quote", nullable=True)
+    details, details_required = schema_fields(hosting["assistant_details"])
+    expect(details_required == {
+        "included_limit", "included_remaining", "pack_remaining", "reservation_tokens", "estimate_tokens", "estimated_requests",
+    }, "Assistant details must separate included tokens, package tokens and request estimates")
+    for field in details_required:
+        constraints(internal(details[field]), field, type="string", pattern="^[0-9]+$")
+
+    for suffix in ("/invoices", "/ai-pack-invoices"):
+        operation = paths[SELLER_HOSTING + suffix]["post"]
+        constraints(operation, f"Seller hosting {suffix}", security=[{"buyerBearer": []}])
+        responses(operation, suffix, "201", "401", "403", "409", "422")
+    pack_path = SELLER_HOSTING + "/ai-pack-invoices"
+    pack_request = json_schema(paths[pack_path]["post"]["requestBody"])
+    pack_fields, pack_required = schema_fields(pack_request)
+    expect(pack_required == {"request_id", "code", "tokens", "amount_kopecks"}, "Pack order must use the exact quote")
+    constraints(pack_fields["request_id"], "Pack request id", type="string", format="uuid")
+    constraints(pack_fields["tokens"], "Package tokens", type="string")
+    constraints(pack_fields["amount_kopecks"], "Package price", type="string")
+    pack_invoice = internal(response(pack_path, "post", "201"))
+    expect(pack_invoice == internal(hosting["ai_pack_invoices"]["items"]) == internal(response(PACK_RECEIPT, "post")),
+           "Pack invoices must have the same shape in hosting, creation and accounting")
+    constraints(paths[PACK_RECEIPT]["post"], "Operator receipt", security=[{"billingAdminBearer": []}])
+    constraints(pack_invoice["properties"]["status"], "Pack invoice status", enum=["issued", "paid"])
+    constraints(pack_invoice["properties"]["paid_at"], "Pack payment date", type="string", format="date-time", nullable=True)
+
     operator = response("/internal/v1/billing/tenants/{tenant_id}/ai-usage")
-    for label, schema in (("Seller hosting", hosting), ("Operator AI usage", operator)):
+    for label, schema in (("Seller hosting", hosting["ai_usage"]), ("Operator AI usage", operator)):
         fields, required = schema_fields(schema)
         for name in ("tokens", "cost_microrubles", "gitsell_credits", "unpriced_events"):
             expect(name in required, f"{label} must include {name}")
