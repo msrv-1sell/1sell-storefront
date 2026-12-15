@@ -10,9 +10,9 @@ English · [Русский](README.ru.md)
 
 | Repository | Role |
 | --- | --- |
-| [1sell Storefront](https://github.com/msrv-tech/1sell-storefront) | Buyer-facing pages and browser-facing API routes |
-| [1sell Core](https://github.com/msrv-tech/1sell-core) | Catalog, buyer authentication, carts, orders, payment state and the underlying database |
-| [1sell Admin](https://github.com/msrv-tech/1sell-admin) | Seller dashboard for managing shops and their settings |
+| [1sell Storefront](https://github.com/msrv-1sell/1sell-storefront) | Buyer-facing pages and browser-facing API routes |
+| [1sell Core](https://github.com/msrv-1sell/1sell-core) | Catalog, buyer authentication, carts, orders, payment state and the underlying database |
+| [1sell Admin](https://github.com/msrv-1sell/1sell-admin) | Seller dashboard for managing shops and their settings |
 
 The storefront uses Next.js 16 with the Pages Router, React, TypeScript and SWR. Its [API routes](pages/api) act as a backend for the frontend (BFF). The browser calls the storefront on the same origin. The storefront validates and forwards requests to Core, which owns the commerce data and enforces access to it.
 
@@ -34,10 +34,10 @@ You need Git, Node.js 24, npm and a running Core instance. Use the exact Node.js
 
 ### Start Core
 
-If you already have a compatible test instance, use its API address in the next step. For a fresh Core, use Docker with Compose v2 on a trusted development machine. The supplied Core stack publishes ports 8000, 5432 and 6379 on the host. [Core local setup](https://github.com/msrv-tech/1sell-core#run-locally)
+If you already have a compatible test instance, use its API address in the next step. For a fresh Core, use Docker with Compose v2 on a trusted development machine. The supplied Core stack publishes ports 8000, 5432 and 6379 on the host. [Core local setup](https://github.com/msrv-1sell/1sell-core#run-locally)
 
 ```bash
-git clone https://github.com/msrv-tech/1sell-core.git
+git clone https://github.com/msrv-1sell/1sell-core.git
 cd 1sell-core
 cp .env.example .env
 docker compose up -d --build app
@@ -63,7 +63,7 @@ docker compose up -d --build celery-worker celery-beat
 Once Core is listening on port 8000, clone the storefront and install its dependencies in a separate terminal.
 
 ```bash
-git clone https://github.com/msrv-tech/1sell-storefront.git
+git clone https://github.com/msrv-1sell/1sell-storefront.git
 cd 1sell-storefront
 nvm install
 nvm use
@@ -93,13 +93,13 @@ The catalog can be empty in a fresh Core database. Load the sample data or add a
 Run Admin alongside the storefront if you need to manage a local shop. In a separate terminal with Node.js 24 active, clone Admin and start its development server.
 
 ```bash
-git clone https://github.com/msrv-tech/1sell-admin.git
+git clone https://github.com/msrv-1sell/1sell-admin.git
 cd 1sell-admin
 npm ci
 CORE_BASE_URL=http://localhost:8000 npm run dev
 ```
 
-Admin uses the Core origin without the `/api/v1` suffix. Its default address is `http://localhost:4000`. [1sell Admin](https://github.com/msrv-tech/1sell-admin)
+Admin uses the Core origin without the `/api/v1` suffix. Its default address is `http://localhost:4000`. [1sell Admin](https://github.com/msrv-1sell/1sell-admin)
 
 ## Configuration
 
@@ -170,7 +170,7 @@ For a self-hosted Node.js deployment, build with `npm run build` and serve with 
 
 Use HTTPS on the public origin. Keep server secrets, environment files and buyer data out of source control and build artifacts. Preserve the verified hostname when proxying traffic. Deploy compatible versions of Core and the storefront, and test the authorization boundary for any direct Core or MCP routes exposed at your ingress. Troubleshooting can start with the Core health endpoint, the storefront's public catalog API, and the host and base URL configuration.
 
-For reproducible bugs, use the [public issue tracker](https://github.com/msrv-tech/1sell-storefront/issues) with versions, steps and synthetic examples. Keep credentials, cookies, buyer details and sensitive security findings out of public reports.
+For reproducible bugs, use the [public issue tracker](https://github.com/msrv-1sell/1sell-storefront/issues) with versions, steps and synthetic examples. Keep credentials, cookies, buyer details and sensitive security findings out of public reports.
 
 ## License and scope
 
