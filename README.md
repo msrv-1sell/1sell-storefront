@@ -1,340 +1,177 @@
-# 1sell Headless Storefront
+English · [Русский](README.ru.md)
 
-Это headless фронтенд для интернет-магазина 1sell, который работает исключительно с Core API и не хранит собственные данные.
+# 1sell Storefront
 
-## 🎯 Архитектура
+1sell Storefront is the open-source, buyer-facing Next.js application for 1sell. It provides the catalog, product pages, cart and checkout. Run it alongside Core for a self-hosted shop, or use it as a starting point for your own storefront.
 
-### Headless подход
-- **Нет локальной базы данных** - все данные хранятся в Core API
-- **Нет локального хранения пользователей** - аутентификация через Core API
-- **Нет локальной корзины** - корзина управляется Core API
-- **Только токены и сессии** - минимальное хранение для работы с Core API
+[Run locally](#run-locally) · [Configuration](#configuration) · [Checks and tests](#checks-and-tests) · [Deployment](#deployment) · [License and scope](#license-and-scope)
 
-### Что хранится локально
-- `sf_session_v1` - токен аутентификации пользователя
-- `sf_cart_id` - ID корзины для связи с Core API
-- `sf_favorites` - избранные товары (опционально)
+## How the components fit together
 
-## 🚀 Быстрый старт
+| Repository | Role |
+| --- | --- |
+| [1sell Storefront](https://github.com/msrv-tech/1sell-storefront) | Buyer-facing pages and browser-facing API routes |
+| [1sell Core](https://github.com/msrv-tech/1sell-core) | Catalog, buyer authentication, carts, orders, payment state and the underlying database |
+| [1sell Admin](https://github.com/msrv-tech/1sell-admin) | Seller dashboard for managing shops and their settings |
 
-### 1. Установка зависимостей
+The storefront uses Next.js 16 with the Pages Router, React, TypeScript and SWR. Its [API routes](pages/api) act as a backend for the frontend (BFF). The browser calls the storefront on the same origin. The storefront validates and forwards requests to Core, which owns the commerce data and enforces access to it.
+
+The storefront has no separate commerce database. It keeps browser-side state for features such as the buyer session and language preference. Guest cart and checkout flows can use scoped cookies. Keep authorization checks and business rules in Core when adapting the frontend.
+
+These browser-facing routes use the storefront origin and the buyer's session where applicable.
+
+| Storefront route | Purpose |
+| --- | --- |
+| `GET /api/meta/auth-config` | Read the shop's enabled authentication methods |
+| `GET /api/catalog/products` | List or search products |
+| `GET /api/cart` | Read the current session's cart |
+| `POST /api/orders` | Submit an order with the applicable checkout data |
+| `GET /api/orders/{order_id}/checkout/payment` | Read the authorized SaaS payment state |
+
+## Run locally
+
+You need Git, Node.js 24, npm and a running Core instance. Use the exact Node.js version in [`.nvmrc`](.nvmrc) when reproducing CI. Use a development catalog with synthetic data.
+
+### Start Core
+
+If you already have a compatible test instance, use its API address in the next step. For a fresh Core, use Docker with Compose v2 on a trusted development machine. The supplied Core stack publishes ports 8000, 5432 and 6379 on the host. [Core local setup](https://github.com/msrv-tech/1sell-core#run-locally)
+
 ```bash
-nvm use
-npm ci
+git clone https://github.com/msrv-tech/1sell-core.git
+cd 1sell-core
+cp .env.example .env
+docker compose up -d --build app
+docker compose exec -T app alembic upgrade head
+curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://localhost:8000/readyz
+curl --fail http://localhost:8000/healthz
 ```
 
-### 2. Настройка переменных окружения
-Создайте файл `.env.local` в корне проекта (если его ещё нет) и задайте в нём необходимые переменные:
+Load Core's sample catalog into the local development database if you want to try product browsing and variants right away.
 
-**Обязательные переменные:**
-- `CORE_API_BASE_URL` - URL Core API
-- `NEXT_PUBLIC_STANDALONE_PWA_ORIGIN` разрешает регистрацию service worker для отдельной установки.
-  Укажите точный HTTPS origin без пути при сборке, если внешний сервер этой установки
-  самостоятельно обслуживает файлы автономного режима. Для SaaS оставляйте переменную пустой.
+```bash
+docker compose exec -T app python scripts/seed_clothing_store.py
+```
 
-**Переменные для мониторинга:**
-- `NEXT_PUBLIC_APP_ENV` — окружение (`development`, `staging`, `production`)
-- `NEXT_PUBLIC_SENTRY_DSN` / `SENTRY_DSN` — DSN для клиента и сервера (для staging можно использовать `NEXT_PUBLIC_SENTRY_DSN_STAGING` и `SENTRY_DSN_STAGING`)
-- `NEXT_PUBLIC_METRICS_ENDPOINT` — путь для отправки Web Vitals (по умолчанию `/api/metrics/webvitals`)
+For background-job development, start the worker and scheduler after the migration.
 
-**Конфигурация из Core API:**
-- OAuth credentials (Google, VK) загружаются автоматически через `/meta/auth-config`
-- Настройки аутентификации (OTP, пароли) приходят из Core API
-- Никаких локальных переменных окружения для OAuth не требуется
+```bash
+docker compose up -d --build celery-worker celery-beat
+```
 
-### 3. Запуск
+### Start the storefront
+
+Once Core is listening on port 8000, clone the storefront and install its dependencies in a separate terminal.
+
+```bash
+git clone https://github.com/msrv-tech/1sell-storefront.git
+cd 1sell-storefront
+nvm install
+nvm use
+npm ci --include=dev
+```
+
+If you manage Node.js without `nvm`, use the version in `.nvmrc` and skip the two `nvm` commands. Set the local Core address in an untracked `.env.local` in the storefront directory.
+
+```dotenv
+CORE_API_BASE_URL=http://localhost:8000/api/v1/
+```
+
 ```bash
 npm run dev
 ```
 
-## Проверки релиза
-
-Node.js закреплён в `.nvmrc`. CI устанавливает зависимости из `package-lock.json`,
-проверяет OpenAPI, запускает Jest и TypeScript, собирает приложение и проверяет
-агентский чекаут в Chromium с тестовыми ответами API и платёжного провайдера.
-
-`python3 scripts/validate_openapi.py` проверяет [Core OpenAPI 0.1.44](contracts/http/core.openapi.yaml),
-локальные ссылки, операции и совпадение с сохранёнными типами. CI использует файлы
-этого репозитория и установленные зависимости. Для обновления контракта возьмите
-OpenAPI и дерево DTO из одного снимка Core, обновите закреплённую версию валидатора,
-запустите `npm run gen:types` и повторите проверку. Для проверки отдельного кандидата
-скрипту можно передать путь к локальному YAML или архиву.
-
-Для запуска браузерной проверки после сборки выполните `npm run e2e:install`,
-затем `npm run test:agent-checkout`.
-
-## 📋 Функциональность
-
-### ✅ Реализовано
-- **Аутентификация**: Email/пароль, OTP, OAuth (Google, VK) - все через Core API
-- **Каталог товаров**: Проксирование запросов в Core API
-- **Корзина**: Управление через Core API
-- **Профиль пользователя**: Данные из Core API
-- **Поиск и фильтрация**: Проксирование в Core API; все фасетные фильтры собраны в `SidebarFilters`, отдельный компонент `DynamicFilters` удалён как дублирующий функциональность
-
-### 🔧 Технические особенности
-- **Next.js 16** с Pages Router
-- **TypeScript** для типизации
-- **SWR** для кэширования данных
-- **Проксирование API** - все запросы идут в Core API
-- **Минимальное хранение** - только токены и ID корзины
-- **Конфигурация из Core API** - все настройки загружаются динамически
-- **Headless архитектура** - никаких локальных переменных окружения
-
-## 🛠 API Endpoints
-
-Все API endpoints являются прокси к Core API:
-
-### Конфигурация
-- `GET /api/meta/auth-config` → `GET {CORE_API}/meta/auth-config` (кэш 60с)
-
-### Аутентификация
-- `POST /api/auth/password` → `POST {CORE_API}/api/auth/login|register`
-- `POST /api/auth/otp/send` → `POST {CORE_API}/api/auth/otp/send`
-- `POST /api/auth/otp/verify` → `POST {CORE_API}/api/auth/otp/verify`
-- `GET /api/auth/google/start` → OAuth redirect
-- `GET /api/auth/google/callback` → `POST {CORE_API}/api/auth/oauth/callback`
-
-### Каталог
-- `GET /api/catalog/categories` → `GET {CORE_API}/catalog/categories`
-- `GET /api/catalog/products` → `GET {CORE_API}/catalog/products`
-- `GET /api/catalog/facets` → `GET {CORE_API}/catalog/facets`
-
-### Корзина (через Core API напрямую)
-- `POST /api/cart/items` → `POST {CORE_API}/api/cart/items`
-- `DELETE /api/cart/items/:id` → `DELETE {CORE_API}/api/cart/items/:id`
-- `GET /api/cart` → `GET {CORE_API}/api/cart`
-
-## 🔒 Безопасность
-
-### Аутентификация
-- Все запросы аутентификации проксируются в Core API
-- Токены JWT передаются в заголовке `Authorization: Bearer <token>`
-- OAuth интеграция через Core API
-
-### Защита маршрутов
-- Middleware проверяет токены аутентификации
-- Защищенные маршруты требуют валидный токен
-- Редирект на страницу входа при отсутствии токена
-
-### Утилиты аутентификации на клиенте
-- `useAuthGuard` — хук для проверки сессии в компонентах. Возвращает состояние авторизации, методы `login/logout` и выполняет редирект при необходимости.
-- `AuthLoadingSpinner` — готовый индикатор проверки авторизации для состояний загрузки.
-- `authenticatedFetch` — обёртка над `fetch`, автоматически добавляющая токен и вызывающая обработку 401/403 ошибок.
-- Пример использования в `pages/account.tsx` и `pages/orders.tsx`.
-
-## 📊 Мониторинг
-
-### Логирование
-- Все ошибки API логируются
-- Проксирование ошибок от Core API
-- OAuth ошибки детально логируются
-
-### Метрики
-- Время ответа Core API
-- Количество ошибок проксирования
-- Статистика аутентификации
-
-## 🚀 Деплой
-
-### Vercel (рекомендуется)
-```bash
-vercel --prod
-```
-
-### Docker
-```bash
-docker build -t 1sell-headless .
-docker run -p 3000:3000 1sell-headless
-```
-
-### Nginx конфигурация
-```nginx
-server {
-    listen 80;
-    server_name your-domain.com;
-    
-    location / {
-        proxy_pass http://localhost:3000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-}
-```
-
-## 🔧 Разработка
-
-### Структура проекта
-```
-├── components/          # React компоненты
-├── lib/                # Утилиты (cart_client, oauth_utils)
-├── pages/              # API routes (прокси к Core API)
-├── public/             # Статические файлы
-└── styles/             # CSS стили
-```
-
-### Основные компоненты
-- `LoginForm` - форма входа/регистрации
-- `CatalogGrid` - сетка товаров
-- `CategoryTree` - дерево категорий
-- `SafeImage` - безопасная загрузка изображений
-- `UserProfile` - профиль пользователя
-
-### API Routes
-Все API routes в `pages/api/` являются прокси к Core API:
-- Валидация входных данных
-- Проксирование запросов
-- Обработка ошибок
-- Передача токенов аутентификации
-
-## 📞 Поддержка
-
-При возникновении проблем:
-1. Проверьте доступность Core API
-2. Убедитесь в правильности переменных окружения
-3. Проверьте токены аутентификации
-4. Обратитесь к документации Core API
-
-## 📄 Лицензия
-
-MIT License - см. файл LICENSE для деталей.
-
-### Маршрутизация магазинов в SaaS
-
-Задайте серверную переменную `SAAS_VERIFIED_DOMAINS` с JSON-объектом вида
-`{"alpha.example.test":"alpha","beta.example.test":"beta"}`. Ключи содержат
-проверенные домены в нижнем регистре без порта и завершающей точки. Используйте
-те же соответствия доменов и магазинов в Core. Входной прокси должен сохранять
-исходный `Host`, проверенный для входного TLS-соединения.
-
-Витрина отклоняет неизвестный домен с HTTP 404. BFF соединяется с Core по
-серверному `CORE_API_BASE_URL` (например, `http://core:8080/api/v1`) и передаёт
-канонический домен в HTTP-заголовке `Host`. Для публичного кэша сохраняйте домен
-в ключе и учитывайте `Vary: Host`. При отсутствии `SAAS_VERIFIED_DOMAINS`
-действует режим одного магазина.
-
-### Условия дистанционной продажи
-
-Включите условия через серверную переменную `STORE_SALE_TERMS` с JSON-объектом,
-ключи которого совпадают с идентификаторами магазинов. В SaaS витрина публикует
-запись для магазина, выбранного по домену. В режиме одного магазина
-используется `CORE_TENANT_ID` (по умолчанию `default`). Задайте
-`CORE_API_BASE_URL` с префиксом Core API, например `http://core:8080/api/v1/`.
-
-Формат синтетической конфигурации для локальной проверки:
-
-```json
-{
-  "demo-shop": {
-    "approvedBySeller": true,
-    "version": "demo-1",
-    "seller": {
-      "name": "Учебный магазин",
-      "inn": "0000000000",
-      "registrationNumber": "0000000000000",
-      "address": "Учебный адрес",
-      "email": "seller@example.test"
-    },
-    "documents": {
-      "offer": "https://example.test/offer/demo-1",
-      "payment": "https://example.test/payment/demo-1",
-      "delivery": "https://example.test/delivery/demo-1",
-      "returns": "https://example.test/returns/demo-1"
-    }
-  }
-}
-```
-
-Для реального магазина продавец утверждает реквизиты и тексты всех четырёх
-документов перед установкой `approvedBySeller: true`. При изменении содержания
-выпускайте новую версию с неизменяемыми ссылками на документы этой версии.
-Витрина сверяет утверждённые версию и URL оферты с `GET /api/v1/meta/sale-terms`
-для домена магазина. При расхождении оформление блокируется. Если магазин
-не активировал условия, действует прежний сценарий оформления.
-
-Core сохраняет согласие вместе с созданием заказа или подтверждением расчёта
-и возвращает версию в заголовке `X-Sale-Terms-Version`. Адрес передаётся в данных
-доставки заказа. Если остались старые синтетические записи расчётов, можно указать
-их закрытый каталог в `STORE_SALE_ACCEPTANCE_DIR` с правом чтения для витрины.
-
-### Политика обработки персональных данных продавца
-
-После утверждения и публикации документа продавцом добавьте в серверную
-переменную окружения Next.js `STORE_PRIVACY_NOTICES` JSON с отдельной записью
-для каждого магазина. Пример с синтетическим адресом.
-
-```json
-{
-  "demo-1": {
-    "approvedBySeller": true,
-    "version": "privacy-1",
-    "url": "https://example.test/privacy/demo-1/v1"
-  }
-}
-```
-
-Ключ должен совпасть с идентификатором магазина, разрешённого для проверенного
-домена. Для нескольких доменов одного магазина применяется одна запись. При
-публикации новой редакции меняйте версию и URL в настройке. Витрина возвращает
-версию и ссылку в необязательном поле `privacy` локального
-`GET /api/meta/sale-terms`. Ссылка и её редакция отображаются внизу страниц,
-перед вводом данных при оформлении и входе и рядом с предупреждением в ИИ-помощнике.
-Сервер принимает HTTPS без учётных данных в URL и не запрашивает сам документ.
-Если запись отсутствует, не утверждена или невалидна, ссылка скрыта.
-Установка без проверенного домена также не показывает ссылку.
-
-Настройка публикует ссылку. Версия политики ведётся отдельно от версии оферты,
-а открытие ссылки не записывает согласие. Выбор cookie, правила обработки
-данных для конкретных способов доставки и содержание документов требуют
-отдельного согласования. Действующие проверки checkout сохраняются.
-
-### Технический допуск витрины SaaS
-
-Серверный параметр `SAAS_LEGAL_MODE=required` проверяет допуск для
-каждого нового запроса. Для сбора данных на проверенном домене нужна
-утверждённая `STORE_PRIVACY_NOTICES` этого магазина. Обычному и агентскому
-оформлению дополнительно нужны опубликованная редакция условий продажи,
-реквизиты продавца и четыре HTTPS-документа. Снятие политики закрывает
-новые действия. Открытая страница повторяет проверку при возвращении
-вкладки в фокус и каждые 15 секунд, пока она видима. Сервер проверяет
-каждый запрос независимо от открытой страницы.
-
-В режиме `required` покупательский помощник и необязательная телеметрия
-отключены. Ранее созданные заказы, отмена и возврат с оплаты через
-SaaS checkout продолжают использовать действующую авторизацию. Старый
-просмотр по гостевому токену из ссылки закрыт. Методы оплаты из старой
-формы профиля доступны только в прежней автономной установке.
-
-Без `SAAS_LEGAL_MODE` или при значении `pilot` действует режим технического
-пилота. Любое другое значение закрывает новый сбор данных. Известные черновые
-редакции `RU-2026-12-15.1` и `RU-2026-12-15.2` исключены в любом режиме.
-
-Отдельный публичный адрес для жалоб и обращений можно задать серверной
-переменной `STORE_COMPLAINT_CONTACTS`. Пример с синтетическим адресом.
-
-```json
-{
-  "demo-1": {
-    "approvedBySeller": true,
-    "url": "https://example.test/contact/demo-1"
-  }
-}
-```
-
-Ссылка открывается по действию покупателя. Витрина не передаёт в неё
-параметры заказа, данные покупателя или токен. Настройки витрины не
-регулируют прямой доступ к Core, MCP и другим публичным входам.
-
-### Оплата оформленного заказа в SaaS
-
-В профиле оплаты Core укажите HTTPS-адрес витрины с путём `/checkout/return`
-как `return_url`. Core добавляет `order_id`. При возврате витрина запрашивает
-состояние оплаты сохранённого заказа. Гостю нужна та же сессия браузера.
-
-Команды собирают витрину и запускают синтетический сценарий с локальным
-имитатором Core и перехватом страницы провайдера.
+Open `http://localhost:3000`. Verify that the storefront can reach Core from another terminal.
 
 ```bash
+curl --fail http://localhost:3000/api/catalog/products
+```
+
+The catalog can be empty in a fresh Core database. Load the sample data or add a test product and an offer before trying search, variant selection or checkout. Leave the SaaS domain and admission variables unset for single-shop development. The storefront's local tenant defaults to `default`.
+
+### Start the seller dashboard (optional)
+
+Run Admin alongside the storefront if you need to manage a local shop. In a separate terminal with Node.js 24 active, clone Admin and start its development server.
+
+```bash
+git clone https://github.com/msrv-tech/1sell-admin.git
+cd 1sell-admin
+npm ci
+CORE_BASE_URL=http://localhost:8000 npm run dev
+```
+
+Admin uses the Core origin without the `/api/v1` suffix. Its default address is `http://localhost:4000`. [1sell Admin](https://github.com/msrv-tech/1sell-admin)
+
+## Configuration
+
+### Server and browser settings
+
+| Setting | Purpose |
+| --- | --- |
+| `CORE_API_BASE_URL` | Server-side URL of Core's API, including `/api/v1/`. The storefront process must be able to reach it. |
+| `CORE_TENANT_ID` | Tenant for supported single-shop routes. Defaults to `default`. |
+| `NEXT_PUBLIC_APP_ENV` | Optional environment label used by storefront monitoring. |
+| `NEXT_PUBLIC_METRICS_ENDPOINT` | Optional browser metrics endpoint. Defaults to the storefront's `/api/metrics/webvitals`. |
+| `SENTRY_DSN` / `NEXT_PUBLIC_SENTRY_DSN` | Optional server and client monitoring settings. Leave them unset to run without Sentry. |
+| `NEXT_PUBLIC_STANDALONE_PWA_ORIGIN` | Optional exact HTTPS origin for standalone service-worker registration. Set it at build time only if your standalone host serves the required resources. Leave it unset for SaaS. |
+
+Core supplies the enabled authentication methods, including password or one-time-code sign-in where configured. Configure any OAuth provider in Core. Keep provider credentials and integration keys on the server. Next.js exposes `NEXT_PUBLIC_*` values to the browser.
+
+### Store domains and SaaS admission
+
+In a hosted multi-shop deployment, configure `SAAS_VERIFIED_DOMAINS` with verified hostnames mapped to tenant IDs. Use lowercase hostnames without ports or trailing dots. Use the same mapping in Core and preserve the validated incoming `Host` at the reverse proxy. Where self-service domains are configured, the storefront also uses Core's verified-domain lookup. Unknown storefront hosts return HTTP 404. Include the hostname in any shared public cache key and honor `Vary: Host` where present.
+
+In `SAAS_LEGAL_MODE=required`, the storefront requires an approved privacy notice for the verified shop before collecting new buyer data. Standard and agent-assisted checkout also require the seller's published terms of sale. The storefront checks the current state at the BFF, including when a buyer submits an already-open form. Existing order details, cancellation and SaaS payment return continue to use their existing authorization. The buyer assistant, optional telemetry and the legacy guest access link are disabled in this mode. An unset mode or `pilot` selects the compatibility flow. Unknown mode values block new collection.
+
+Use `STORE_PRIVACY_NOTICES` and `STORE_COMPLAINT_CONTACTS` to configure the approved public privacy and contact links for each tenant. A privacy entry has `approvedBySeller`, `version` and `url`. A contact entry has `approvedBySeller` and `url`. URLs must use HTTPS without embedded credentials. Only a valid entry for the verified tenant supplies links. The browser opens them when the buyer selects them, without sending order details.
+
+Core's published sale settings contain seller details and the four documents for the offer, payment, delivery and returns. Where the legacy `STORE_SALE_TERMS` configuration is used, its tenant, edition and offer URL must match Core. The accepted sale-terms edition comes from Core and is separate from the current privacy notice. A privacy link does not record acceptance. The [Russian reference](README.ru.md) retains the full configuration examples for these settings.
+
+### Payment return and regional integrations
+
+For a configured SaaS payment profile, use an HTTPS storefront URL ending in `/checkout/return` as the return URL in Core. Core adds the order ID. The storefront reads the authorized payment state from Core on return, and a guest needs the same browser session used for checkout.
+
+Provider-specific options depend on the Core configuration and the shop. The included test paths for YooKassa payments and CDEK delivery target the Russian market. Provider availability, currencies, delivery coverage, credentials and seller documents depend on your deployment.
+
+## Interface languages and customization
+
+The buyer UI includes Russian and English translations for shared navigation and catalog labels. Russian is the default, and the language control remembers the visitor's choice in the browser. Seller-authored content and some checkout, account and legal messages may still be in Russian or in the seller's original language. Changing the README language does not alter the application locale or test fixtures.
+
+You can adapt the presentation in [`components/`](components), [`pages/`](pages) and [`styles/`](styles). Keep the BFF request shapes and Core authorization constraints in mind when changing buyer flows. Review the [Core OpenAPI snapshot](contracts/http/core.openapi.yaml) before adding or changing an API integration.
+
+## Checks and tests
+
+Run these checks from the storefront directory with Node.js, npm and Python 3.12. Install the Python requirements in your development environment, then validate the vendored OpenAPI document and generated types, run Jest and TypeScript, and build the application.
+
+```bash
+python3 -m pip install -r requirements.txt
+python3 scripts/validate_openapi.py
+npm test
+npm exec --no -- tsc --project tsconfig.app.json --noEmit --incremental false
 npm run build
-npx playwright test --config playwright-order-payment.config.ts
 ```
+
+The validator checks the pinned [Core OpenAPI 0.1.44](contracts/http/core.openapi.yaml), its [local DTO references](contracts/schemas/dto) and the [generated TypeScript types](lib/generated/core.d.ts). CI reads the vendored files from a single storefront checkout. For a deliberate contract update, take the YAML and DTOs from the same Core revision, update the pinned version in the [validator](scripts/validate_openapi.py), run `npm run gen:types`, and validate again.
+
+Run the production browser suites after building.
+
+```bash
+npm run e2e:install
+npm run test:agent-checkout
+npm exec --no -- playwright test --config playwright-order-payment.config.ts
+npm exec --no -- playwright test --config playwright-checkout-providers.config.ts
+npm exec --no -- playwright test --config playwright-store-legal.config.ts
+```
+
+The browser setup installs Chromium and may need system package permissions. The production suites use local test responses for Core and payment providers. The admission suite also uses OpenSSL to create a temporary certificate for its local TLS test. These are the suites in the [CI workflow](.github/workflows/ci.yml). The [separate live-backend checks](e2e/README.md) require a running local storefront and a seeded test catalog.
+
+## Deployment
+
+For a self-hosted Node.js deployment, build with `npm run build` and serve with `npm start`. This runs the production storefront on port 3000. You can also build a container with the supplied [Dockerfile](Dockerfile). Configure the Core API URL from the storefront process or container's network. In a container, `localhost` refers to that container.
+
+Use HTTPS on the public origin. Keep server secrets, environment files and buyer data out of source control and build artifacts. Preserve the verified hostname when proxying traffic. Deploy compatible versions of Core and the storefront, and test the authorization boundary for any direct Core or MCP routes exposed at your ingress. Troubleshooting can start with the Core health endpoint, the storefront's public catalog API, and the host and base URL configuration.
+
+For reproducible bugs, use the [public issue tracker](https://github.com/msrv-tech/1sell-storefront/issues) with versions, steps and synthetic examples. Keep credentials, cookies, buyer details and sensitive security findings out of public reports.
+
+## License and scope
+
+The software in this repository is available under the [MIT license](LICENSE). You can run and adapt it on your own infrastructure with Core. A managed SaaS service, commercial plans, and access to third-party providers depend on separate arrangements and configuration.
