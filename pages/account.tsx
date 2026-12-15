@@ -1,3 +1,4 @@
+import type { GetServerSideProps } from "next";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getSession, setSession, sessionEventName, Session } from "../lib/session";
 import { buyerFetch, localReturnPath } from "../lib/buyer-session";
@@ -8,6 +9,9 @@ import Header from "../components/Header";
 import LoginForm from "../components/LoginForm";
 import { AddressForm as SharedAddressForm } from "../components/AddressForm";
 import { useAddressConfig } from "../lib/hooks/useAddressConfig";
+import type { PrivacyNotice } from "../lib/sale-terms";
+import { storePrivacyNotice } from "../lib/server/privacy-notice";
+import { resolveStoreWithCore } from "../lib/server/store-domain";
 import {
   formValueToUserAddressPayload,
   normalizeUserAddress,
@@ -64,6 +68,13 @@ function AddressForm({ initial = null, submitLabel, onSubmit, onCancel, busy = f
     />
   );
 }
+
+export const getServerSideProps: GetServerSideProps<{ privacyNotice: PrivacyNotice | null }> = async ({ req, res }) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host);
+  if (!store) return { notFound: true };
+  return { props: { privacyNotice: storePrivacyNotice(store) } };
+};
 
 export default function AccountPage() {
   const [session, setSess] = useState<Session>(null);

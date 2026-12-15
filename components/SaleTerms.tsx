@@ -1,24 +1,60 @@
-import { useEffect, useState } from 'react'
-import { documentLabels, SaleTerms, SaleTermsState } from '../lib/sale-terms'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { documentLabels, type PrivacyNotice, type PublicSaleTermsState, type SaleTerms, type SaleTermsState } from '../lib/sale-terms'
 
-export function useSaleTerms() {
-  const [state, setState] = useState<SaleTermsState>()
+const PolicyContext = createContext<{
+  terms?: SaleTermsState
+  privacy?: PrivacyNotice | null
+}>({})
+
+export function SaleTermsProvider({ children, terms, privacy }: {
+  children: ReactNode
+  terms?: SaleTermsState
+  privacy?: PrivacyNotice | null
+}) {
+  const [state, setState] = useState<PublicSaleTermsState>()
   useEffect(() => {
+    if (terms && privacy !== undefined) return
     const controller = new AbortController()
+    const unavailable = { required: true, terms: null }
+    const timeout = setTimeout(() => {
+      controller.abort()
+      setState(unavailable)
+    }, 5000)
     fetch('/api/meta/sale-terms', { signal: controller.signal, cache: 'no-store' })
       .then(async response => {
         if (!response.ok) throw new Error()
         return response.json()
       })
-      .then(value => {
+      .then((value: PublicSaleTermsState) => {
         if (!controller.signal.aborted) setState(value)
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ required: true, terms: null })
+        if (!controller.signal.aborted) setState(unavailable)
       })
-    return () => controller.abort()
-  }, [])
-  return state
+      .finally(() => clearTimeout(timeout))
+    return () => {
+      clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [terms, privacy])
+
+  return <PolicyContext.Provider value={{
+    terms: terms ?? state,
+    privacy: privacy !== undefined ? privacy : state && (state.privacy ?? null),
+  }}>{children}</PolicyContext.Provider>
+}
+
+export function useStorePolicies() {
+  return useContext(PolicyContext)
+}
+
+export function PrivacyPolicyLink({ notice }: { notice: PrivacyNotice }) {
+  return (
+    <span className="store-privacy-notice">
+      <a href={notice.url} target="_blank" rel="noopener noreferrer">Политика обработки персональных данных</a>
+      {' '}<span>Редакция политики {notice.version}</span>
+    </span>
+  )
 }
 
 export function SellerTerms({ terms }: { terms: SaleTerms }) {

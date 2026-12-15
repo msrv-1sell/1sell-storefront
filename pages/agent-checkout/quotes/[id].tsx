@@ -1,5 +1,6 @@
 import { SaleTermsConsent, SellerTerms } from '../../../components/SaleTerms'
-import { formatSaleAmount, readAcceptedSaleTermsVersion, SaleTermsState } from '../../../lib/sale-terms'
+import { formatSaleAmount, readAcceptedSaleTermsVersion, type PrivacyNotice, type SaleTermsState } from '../../../lib/sale-terms'
+import { storePrivacyNotice } from '../../../lib/server/privacy-notice'
 import { storeSaleTerms } from '../../../lib/server/sale-terms'
 import { createStoreApi } from '../../../lib/server/store-api'
 import { resolveStoreWithCore } from '../../../lib/server/store-domain'
@@ -104,7 +105,7 @@ function PurchaseStatus({ endpoint, token, login, acceptedVersion }: { endpoint:
 }
 
 function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string; login: string; saleTerms?: SaleTermsState }) {
-  const [accepted, setAccepted] = useState(false)
+  const [acceptedTerms, setAcceptedTerms] = useState<string>()
   const [acceptedVersion, setAcceptedVersion] = useState<string>()
 
   const [quote, setQuote] = useState<Quote>()
@@ -112,7 +113,9 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
   const [expired, setExpired] = useState(false)
   const [busy, setBusy] = useState(false)
   const terms = saleTerms?.terms?.tenantId === quote?.tenant_id ? saleTerms?.terms : null
-  const canConfirm = !saleTerms?.required || (!!terms && accepted)
+  const termsKey = terms ? JSON.stringify([terms.tenantId, terms.version]) : undefined
+  const accepted = termsKey !== undefined && acceptedTerms === termsKey
+  const canConfirm = !saleTerms?.required || accepted
   const endpoint = `/api/agent-checkout/quotes/${encodeURIComponent(id)}`
 
   useEffect(() => {
@@ -206,7 +209,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
       <p>Действует до {new Date(quote.expires_at).toLocaleString('ru-RU')}</p>
       {terms && quote.status === 'pending' && <>
         <SellerTerms terms={terms} />
-        <SaleTermsConsent accepted={accepted} onChange={setAccepted} />
+        <SaleTermsConsent accepted={accepted} onChange={value => setAcceptedTerms(value ? termsKey : undefined)} />
       </>}
       {saleTerms?.required && !terms && quote.status === 'pending' &&
         <p role="status">Условия продажи для этого магазина недоступны.</p>}
@@ -224,7 +227,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
   )
 }
 
-type QuoteProps = { id: string; saleTerms?: SaleTermsState }
+type QuoteProps = { id: string; saleTerms?: SaleTermsState; privacyNotice?: PrivacyNotice | null }
 
 export default function QuotePage({ id, saleTerms }: QuoteProps) {
   const token = useBuyerToken()
@@ -248,5 +251,5 @@ export const getServerSideProps: GetServerSideProps<QuoteProps> = async ({ param
   res.setHeader('Cache-Control', 'private, no-store')
   const store = await resolveStoreWithCore(req?.headersDistinct?.host ?? req?.headers.host)
   if (!store) return { notFound: true }
-  return { props: { id, saleTerms: await storeSaleTerms(createStoreApi(store)) } }
+  return { props: { id, saleTerms: await storeSaleTerms(createStoreApi(store)), privacyNotice: storePrivacyNotice(store) } }
 }

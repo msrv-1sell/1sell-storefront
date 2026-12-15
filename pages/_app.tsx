@@ -1,4 +1,4 @@
-import { SellerTerms, useSaleTerms } from "../components/SaleTerms";
+import { PrivacyPolicyLink, SaleTermsProvider, SellerTerms, useStorePolicies } from "../components/SaleTerms";
 import type { AppProps, NextWebVitalsMetric } from "next/app";
 import { useEffect, useState } from "react";
 import { CartProvider, useCart } from "../lib/cart_context";
@@ -31,12 +31,14 @@ export default function App({ Component, pageProps }: AppProps) {
             {require('react').createElement('meta', { name: 'theme-color', content: '#111827' })}
           </Head>
           <AppearanceProvider>
-            <SkipLink />
-            <main id="main">
-              <Component {...pageProps} />
-            </main>
-            {!pageProps.saleTerms && <SaleTermsFooter />}
-            <LangSwitcher />
+            <SaleTermsProvider terms={pageProps.saleTerms} privacy={pageProps.privacyNotice}>
+              <SkipLink />
+              <main id="main">
+                <Component {...pageProps} />
+              </main>
+              <SaleTermsFooter showSeller={!pageProps.saleTerms} />
+              <LangSwitcher />
+            </SaleTermsProvider>
           </AppearanceProvider>
         </CartProvider>
       </ToastProvider>
@@ -79,11 +81,13 @@ function SkipLink() {
 
 
 
-function SaleTermsFooter() {
-  const policy = useSaleTerms();
-  return policy?.terms ? (
+function SaleTermsFooter({ showSeller }: { showSeller: boolean }) {
+  const { terms, privacy } = useStorePolicies();
+  const sellerTerms = showSeller ? terms?.terms : null;
+  return sellerTerms || privacy ? (
     <footer style={{ maxWidth: 1200, margin: "0 auto", padding: 16 }}>
-      <SellerTerms terms={policy.terms} />
+      {sellerTerms && <SellerTerms terms={sellerTerms} />}
+      {privacy && <PrivacyPolicyLink notice={privacy} />}
     </footer>
   ) : null;
 }

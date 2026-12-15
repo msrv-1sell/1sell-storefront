@@ -3,6 +3,7 @@ import { useToast } from '../lib/toast'
 import { setSession, Session } from '../lib/session'
 import { useAuthConfig } from '../lib/hooks/useAuthConfig'
 import { updateOAuthConfig } from '../lib/oauth_utils'
+import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms'
 
 interface LoginFormProps {
   onLogin: (session: Session) => void
@@ -12,6 +13,7 @@ interface LoginFormProps {
 type LoginMethod = 'password' | 'otp' | 'google' | 'vk'
 
 const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
+  const { privacy } = useStorePolicies()
   const [method, setMethod] = useState<LoginMethod>('otp')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -396,6 +398,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
       }}>
         Вход в аккаунт
       </h2>
+      {privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
 
       {/* Выбор метода входа */}
       {!configLoading && (

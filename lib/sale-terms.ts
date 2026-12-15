@@ -18,6 +18,9 @@ export type SaleTerms = {
 
 export type SaleTermsState = { terms: SaleTerms | null; required: boolean }
 
+export type PrivacyNotice = { version: string; url: string }
+export type PublicSaleTermsState = SaleTermsState & { privacy?: PrivacyNotice }
+
 export function formatSaleAmount(value: number | string, currency = 'RUB') {
   return new Intl.NumberFormat('ru-RU', { style: 'currency', currency }).format(Number(value))
 }

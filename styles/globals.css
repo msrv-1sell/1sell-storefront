@@ -23,6 +23,8 @@ small { color: var(--sf-muted); }
 /* Links */
 a { color: var(--sf-primary); text-decoration: none; }
 a:hover { text-decoration: underline; }
+.store-privacy-notice { overflow-wrap: anywhere; }
+.store-privacy-notice a { text-decoration: underline; }
 
 /* Layout helpers */
 .sf-container { max-width: 960px; margin: 0 auto; padding: 0 16px; }

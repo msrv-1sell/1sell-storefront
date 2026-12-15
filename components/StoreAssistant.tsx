@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { AssistantResult } from '../lib/store-assistant';
+import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms';
 import styles from './StoreAssistant.module.css';
 
 const failureMessages = {
@@ -13,6 +14,7 @@ const failureMessages = {
 const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 });
 
 export default function StoreAssistant() {
+  const { privacy } = useStorePolicies();
   const [enabled, setEnabled] = useState(false);
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<AssistantResult['items']>([]);
@@ -59,14 +61,18 @@ export default function StoreAssistant() {
     }
   }
 
-  if (!enabled) return null;
+  if (!enabled || privacy === undefined) return null;
   return (
     <section className={styles.panel} aria-labelledby="store-assistant-title">
       <h2 id="store-assistant-title">Помощник по подбору товаров</h2>
+      <p id="store-assistant-privacy">
+        Не вводите в запрос личные данные, например имя, телефон или адрес.
+        {privacy && <> <PrivacyPolicyLink notice={privacy} /></>}
+      </p>
       <form className={styles.form} onSubmit={search}>
         <div className={styles.query}>
           <label htmlFor="store-assistant-query">Что ищете?</label>
-          <input id="store-assistant-query" value={query} onChange={event => setQuery(event.target.value)}
+          <input id="store-assistant-query" aria-describedby="store-assistant-privacy" value={query} onChange={event => setQuery(event.target.value)}
             required minLength={2} maxLength={240} placeholder="Синий рюкзак до 3 000 ₽" disabled={pending || blocked} />
         </div>
         <button className="sf-button--primary" disabled={pending || blocked} type="submit">

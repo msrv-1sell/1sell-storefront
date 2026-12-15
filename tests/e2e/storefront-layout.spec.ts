@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createServer } from 'node:http'
 
 const otherOrigin = 'http://localhost:3201'
+const invalidPrivacyOrigin = 'http://policy-invalid.test:3201'
 const seller = {
   tenant_id: 'test-shop', version: 'terms-layout', document_url: 'https://docs.example.test/offer',
   sale_settings: {
@@ -40,6 +41,7 @@ let invalidOrders: unknown
 let assistantEnabled: boolean
 let assistantReply: { status: number; body: unknown }
 let assistantPosts: number
+let termsVersion: string
 const privateBilling = { assistant_budget: { remaining: '12345' }, ai_pack_offers: [{ amount_kopecks: '29000' }] }
 const core = createServer(async (req, res) => {
   const send = (status: number, body: unknown) =>
@@ -63,8 +65,22 @@ const core = createServer(async (req, res) => {
     const enabled = req.headers.host !== 'localhost' && assistantEnabled
     return send(200, { enabled, ...privateBilling })
   }
-  if (path === '/api/v1/meta/sale-terms') return send(200, seller)
+  if (path === '/api/v1/meta/sale-terms') {
+    if (req.headers.host === 'localhost' || req.headers.host === 'policy-invalid.test') {
+      const tenant_id = req.headers.host === 'localhost' ? 'other-shop' : 'invalid-shop'
+      return send(200, { tenant_id, version: null, document_url: null })
+    }
+    return send(200, { ...seller, version: termsVersion })
+  }
+  if (path === '/api/v1/meta/auth-config') return send(200, { auth_mode: 'both', oauth_providers: [] })
   if (path === '/api/v1/meta/address-config') return send(200, { enabled: false })
+  if (path === '/api/v1/agent-checkout/quotes/synthetic-quote' && req.method === 'GET') {
+    return send(200, {
+      tenant_id: seller.tenant_id, status: 'pending', items: [],
+      subtotal: '1250.50', discount: '0.00', delivery: '0.00', fees: '0.00', total: '1250.50', currency: 'RUB',
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+    })
+  }
   if (path === '/api/v1/checkout/providers') return send(200, { payment: null, shipping: [] })
   if (path === '/api/v1/catalog/products') return send(200, { items: products })
   if (path === `/api/v1/catalog/products/${product.id}`) return send(200, productDetail)
@@ -123,11 +139,12 @@ test.beforeEach(async ({ context, baseURL }) => {
   assistantEnabled = false
   assistantReply = { status: 200, body: { shopping: true, items: [] } }
   assistantPosts = 0
+  termsVersion = seller.version
   layoutResponse = { version: 'published-layout', settings, layout: 'editorial' }
   appearanceStatus = 200
   await context.route('**/*', route => {
     const url = new URL(route.request().url())
-    if (url.origin !== baseURL && url.origin !== otherOrigin) return route.abort()
+    if (url.origin !== baseURL && url.origin !== otherOrigin && url.origin !== invalidPrivacyOrigin) return route.abort()
     if (!url.pathname.startsWith('/media/')) return route.continue()
     return route.fulfill({
       contentType: 'image/svg+xml',
@@ -461,4 +478,105 @@ test('production BFF preserves the 422 code and field path without echoing input
   })
   expect(metric.status()).toBe(202)
   expect(await metric.json()).toEqual({ status: 'accepted' })
+})
+
+const privacyLabel = 'Политика обработки персональных данных'
+const privacyUrl = 'https://docs.example.test/privacy/layout'
+
+async function assertBefore(first: Locator, secondSelector: string) {
+  await expect(first).toBeVisible()
+  await expect.poll(() => first.evaluate((node, selector) => {
+    const second = document.querySelector(selector)
+    return Boolean(second && (node.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING))
+  }, secondSelector)).toBe(true)
+}
+
+for (const width of [390, 1440]) {
+  test(`политика и оферта доступны до полей покупателя на ${width}px`, async ({ page }) => {
+    assistantEnabled = true
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/checkout')
+    const checkout = page.locator('.checkout')
+    await assertBefore(checkout.getByRole('heading', { name: 'Продавец и условия продажи' }), 'input[placeholder="Email"]')
+    const checkoutPrivacy = checkout.getByRole('link', { name: privacyLabel })
+    await expect(checkoutPrivacy).toHaveAttribute('href', privacyUrl)
+    await expect(checkoutPrivacy).toHaveAttribute('rel', 'noopener noreferrer')
+    await assertBefore(checkoutPrivacy, 'input[placeholder="Email"]')
+    await expect(checkout.getByText(/^Редакция политики privacy-layout-v{80}$/)).toBeVisible()
+    await expect(checkout.getByText('Версия условий terms-layout')).toBeVisible()
+    await expect(checkout.getByRole('checkbox', { name: /Принимаю оферту/ })).not.toBeChecked()
+    await assertWidth(page, width)
+
+    await page.goto('/account')
+    const loginPrivacy = page.locator('#main').getByRole('link', { name: privacyLabel })
+    await expect(loginPrivacy).toHaveAttribute('href', privacyUrl)
+    await assertBefore(loginPrivacy, 'input[type="email"]')
+    await page.getByRole('button', { name: 'Пароль', exact: true }).click()
+    await page.getByRole('button', { name: 'Регистрация', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Зарегистрироваться', exact: true })).toBeVisible()
+    await assertBefore(loginPrivacy, 'input[type="email"]')
+
+    await page.goto('/catalog')
+    const assistant = page.getByRole('region', { name: 'Помощник по подбору товаров' })
+    await expect(assistant.getByRole('link', { name: privacyLabel })).toHaveAttribute('href', privacyUrl)
+    await expect(assistant.getByRole('textbox', { name: 'Что ищете?' })).toHaveAccessibleDescription(/не вводите в запрос личные данные/i)
+    await assertWidth(page, width)
+    expect(assistantPosts).toBe(0)
+
+    await page.goto('/agent-checkout/quotes/synthetic-quote')
+    await expect(page.getByRole('link', { name: 'Войдите', exact: true })).toBeVisible()
+    await expect(page.getByRole('contentinfo').getByRole('link', { name: privacyLabel })).toHaveAttribute('href', privacyUrl)
+    expect(orders).toHaveLength(0)
+  })
+}
+
+test('витрина не показывает политику другого магазина при отсутствии или ошибке конфигурации', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('contentinfo').getByRole('link', { name: privacyLabel })).toHaveAttribute('href', privacyUrl)
+
+  for (const origin of [otherOrigin, invalidPrivacyOrigin]) {
+    await page.goto(`${origin}/account`)
+    await expect(page.getByRole('heading', { name: 'Вход в аккаунт' })).toBeVisible()
+    await expect(page.locator('input[type="email"]')).toBeEditable()
+    const data = await page.evaluate(async () => {
+      const response = await fetch('/api/meta/sale-terms?tenant_id=test-shop', { headers: { 'x-tenant-id': 'test-shop' } })
+      return response.json()
+    })
+    expect(data).toEqual({ required: false, terms: null })
+    await expect(page.getByRole('link', { name: privacyLabel })).toHaveCount(0)
+    await expect(page.locator(`[href="${privacyUrl}"]`)).toHaveCount(0)
+  }
+})
+
+test('при переходе к агентскому расчёту и обновлении SSR действуют свежие условия', async ({ page }) => {
+  const quotePath = '/agent-checkout/quotes/synthetic-quote'
+  await page.goto('/catalog')
+  await expect(page.getByRole('contentinfo').getByRole('link', { name: privacyLabel })).toBeVisible()
+  await page.evaluate(() => {
+    localStorage.setItem('sf_session_v1', JSON.stringify({ token: 'synthetic-buyer-token', email: 'buyer@example.test' }))
+    document.body.dataset.testNavigation = 'client'
+  })
+
+  const navigate = (path: string) => page.evaluate(value => {
+    const app = window as Window & { next: { router: { push: (url: string) => Promise<boolean> } } }
+    return app.next.router.push(value)
+  }, path)
+  const consent = page.getByRole('checkbox', { name: /Принимаю оферту/ })
+  const confirm = page.getByRole('button', { name: /Подтвердить покупку на/ })
+  termsVersion = 'agent-terms-current'
+  await navigate(quotePath)
+  await expect(page.locator('body')).toHaveAttribute('data-test-navigation', 'client')
+  await expect(page.getByText('Версия условий agent-terms-current')).toBeVisible()
+  await expect(page.getByText(/^Редакция политики privacy-layout-v{80}$/)).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  await consent.check()
+  await expect(confirm).toBeEnabled()
+
+  termsVersion = 'agent-terms-updated'
+  await navigate(quotePath + '?refresh=2')
+  await expect(page.locator('body')).toHaveAttribute('data-test-navigation', 'client')
+  await expect(page.getByText('Версия условий agent-terms-updated')).toBeVisible()
+  await expect(page.getByText('Версия условий agent-terms-current')).toHaveCount(0)
+  await expect(consent).not.toBeChecked()
+  await expect(confirm).toBeDisabled()
 })

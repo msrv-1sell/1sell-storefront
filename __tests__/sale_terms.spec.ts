@@ -77,6 +77,66 @@ describe('Условия дистанционной продажи', () => {
     expect(res._getJSONData()).toEqual({ required: true, terms: null })
   })
 
+  it('публикует отдельную политику проверенного магазина без обращения к документу', async () => {
+    process.env.SAAS_VERIFIED_DOMAINS = JSON.stringify({ 'alpha.test': 'alpha', 'beta.test': 'beta' })
+    const alphaPrivacy = { version: 'privacy-a', url: 'https://docs.example.test/privacy/a' }
+    const betaPrivacy = { version: 'privacy-b', url: 'https://docs.example.test/privacy/b' }
+    process.env.STORE_PRIVACY_NOTICES = JSON.stringify({
+      alpha: { approvedBySeller: true, ...alphaPrivacy, internal: 'synthetic-only' },
+      beta: { approvedBySeller: true, ...betaPrivacy },
+    })
+    const upstream = jest.mocked(fetchFromNode)
+    upstream.mockClear()
+    upstream.mockResolvedValueOnce(metadata('alpha', alpha)).mockResolvedValueOnce(new Response(null, { status: 503 }))
+
+    const first = createMocks({ headers: { host: 'alpha.test', 'x-tenant-id': 'beta' }, query: { tenant_id: 'beta' } })
+    await termsHandler(first.req, first.res)
+    expect(first.res._getJSONData()).toMatchObject({ terms: { version: alpha.version }, privacy: alphaPrivacy })
+    expect(first.res._getJSONData().privacy).toEqual(alphaPrivacy)
+    expect(first.res.getHeader('Cache-Control')).toBe('no-store')
+
+    const second = createMocks({ headers: { host: 'beta.test' } })
+    await termsHandler(second.req, second.res)
+    expect(second.res._getJSONData()).toEqual({ required: true, terms: null, privacy: betaPrivacy })
+
+    const unknown = createMocks({ headers: { host: 'unknown.test', 'x-tenant-id': 'alpha' } })
+    await termsHandler(unknown.req, unknown.res)
+    expect(unknown.res.statusCode).toBe(404)
+    expect(unknown.res._getJSONData()).not.toHaveProperty('privacy')
+    expect(upstream.mock.calls.map(([url]) => url)).toEqual([
+      'https://core.example.test/api/v1/meta/sale-terms', 'https://core.example.test/api/v1/meta/sale-terms',
+    ])
+  })
+
+  it.each([
+    undefined, '{', '{}',
+    JSON.stringify({ alpha: { approvedBySeller: false, version: 'p1', url: 'https://docs.example.test/privacy' } }),
+    ...['http://docs.example.test/privacy', 'https://user:pass@docs.example.test/privacy',
+      'https://user@docs.example.test/privacy', 'https:///user:pass@docs.example.test/privacy',
+      'https://\\/user:pass@docs.example.test/privacy'].map(url => JSON.stringify({
+      alpha: { approvedBySeller: true, version: 'p1', url },
+    })),
+  ])('пропускает отсутствующую или невалидную политику %# без изменения оферты', async config => {
+    process.env.SAAS_VERIFIED_DOMAINS = '{"alpha.test":"alpha"}'
+    if (config === undefined) delete process.env.STORE_PRIVACY_NOTICES
+    else process.env.STORE_PRIVACY_NOTICES = config
+    jest.mocked(fetchFromNode).mockResolvedValueOnce(metadata('alpha', alpha))
+    const { req, res } = createMocks({ headers: { host: 'alpha.test' } })
+    await termsHandler(req, res)
+    expect(res._getJSONData()).toMatchObject({ required: true, terms: { version: alpha.version } })
+    expect(res._getJSONData()).not.toHaveProperty('privacy')
+  })
+
+  it('не публикует настройку по идентификатору без проверенного домена', async () => {
+    process.env.STORE_PRIVACY_NOTICES = JSON.stringify({
+      alpha: { approvedBySeller: true, version: 'p1', url: 'https://docs.example.test/privacy' },
+    })
+    mockFetch.mockResolvedValueOnce(metadata('alpha', alpha))
+    const { req, res } = createMocks({ headers: { host: 'unverified.test' } })
+    await termsHandler(req, res)
+    expect(res._getJSONData()).not.toHaveProperty('privacy')
+  })
+
   it('передаёт версию и ручной адрес в заказе без файловой копии', async () => {
     const order = {
       id: 'web-order-1', channel: 'web', total: 250,

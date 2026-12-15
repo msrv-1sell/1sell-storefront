@@ -53,6 +53,7 @@ for (const { flow, cookie, items } of cases) {
       await page.goto('/account?' + new URLSearchParams({ oauth_provider: 'google', oauth_email: email }))
     } else {
       await page.getByRole('link', { name: 'Войти', exact: true }).click()
+      await expect(page.getByRole('link', { name: 'Политика обработки персональных данных' })).toHaveCount(0)
       await page.getByPlaceholder('example@email.com').fill(email)
       if (flow === 'otp') {
         await page.getByRole('button', { name: 'Отправить код' }).click()

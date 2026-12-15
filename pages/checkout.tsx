@@ -1,7 +1,8 @@
 import type { GetServerSideProps } from "next";
 import type { components } from "../lib/generated/core";
-import { SaleTermsConsent, SellerTerms } from "../components/SaleTerms";
-import { formatSaleAmount, SaleTermsState } from "../lib/sale-terms";
+import { PrivacyPolicyLink, SaleTermsConsent, SellerTerms } from "../components/SaleTerms";
+import { formatSaleAmount, type PrivacyNotice, type SaleTermsState } from "../lib/sale-terms";
+import { storePrivacyNotice } from "../lib/server/privacy-notice";
 import { storeSaleTerms } from "../lib/server/sale-terms";
 import {
   checkoutProvidersSchema, emptyCheckoutProviders, formatShippingWindow, recipientAddressSchema,
@@ -85,7 +86,12 @@ const resolveErrorMessage = (payload: any, fallback: string): string => {
   return fallback;
 };
 
-type CheckoutProps = { saleTerms?: SaleTermsState; saas?: boolean; providers?: CheckoutProviders };
+type CheckoutProps = {
+  saleTerms?: SaleTermsState;
+  privacyNotice?: PrivacyNotice | null;
+  saas?: boolean;
+  providers?: CheckoutProviders;
+};
 type Fulfillment = 'delivery' | 'pickup' | 'carrier';
 type OrderPayload = Omit<components['schemas']['OrderCreateRequest'], 'sale_terms_acceptance'> & {
   id: string; sale_terms_acceptance?: { tenantId: string; version: string };
@@ -108,10 +114,10 @@ export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ re
   if (!store) return { notFound: true };
   const api = createStoreApi(store);
   const [saleTerms, providers] = await Promise.all([storeSaleTerms(api), storeCheckoutProviders(api)]);
-  return { props: { saas: Boolean(store.hostname), saleTerms, providers } };
+  return { props: { saas: Boolean(store.hostname), saleTerms, providers, privacyNotice: storePrivacyNotice(store) } };
 };
 
-export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckoutProviders }: CheckoutProps) {
+export default function CheckoutPage({ saleTerms, privacyNotice, saas, providers = emptyCheckoutProviders }: CheckoutProps) {
   const [acceptedTerms, setAcceptedTerms] = useState<string>();
   const [manualAddress, setManualAddress] = useState(false);
   const [deliveryChoice, setDeliveryChoice] = useState<Fulfillment>();
@@ -801,6 +807,9 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
       
       <div className="checkout" style={{ maxWidth: 720, margin: "0 auto", padding: 16 }}>
         <h1>Чекаут</h1>
+        {terms && <SellerTerms terms={terms} />}
+        {saleTerms?.required && !terms && <p role="status">Условия продажи сейчас недоступны.</p>}
+        {privacyNotice && <p><PrivacyPolicyLink notice={privacyNotice} /></p>}
       {!loggedIn && (
         <div style={{ marginBottom: 12, padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
           <div style={{ marginBottom: 6, color: '#374151' }}>Гостевой заказ: можно войти по коду, чтобы привязать заказ к аккаунту.</div>
@@ -1146,11 +1155,7 @@ export default function CheckoutPage({ saleTerms, saas, providers = emptyCheckou
           <p>Оплата через ЮKassa в тестовом режиме.</p>}
         {fulfillmentMethod === 'delivery' && options?.delivery && cart.total != null && Number(options.delivery.fee) > 0 &&
           <p>Итого с доставкой {formatSaleAmount(cart.total + Number(options.delivery.fee))}</p>}
-        {terms && <>
-          <SellerTerms terms={terms} />
-          <SaleTermsConsent accepted={accepted} onChange={value => setAcceptedTerms(value ? termsKey : undefined)} />
-        </>}
-        {saleTerms?.required && !terms && <p role="status">Условия продажи сейчас недоступны.</p>}
+        {terms && <SaleTermsConsent accepted={accepted} onChange={value => setAcceptedTerms(value ? termsKey : undefined)} />}
         {showEmptyCartNotice && (
           <div style={{ padding: 12, border: '1px solid #f59e0b', borderRadius: 8, marginBottom: 12, backgroundColor: '#fef3c7' }}>
             <p style={{ margin: 0, color: '#92400e' }}>Корзина пуста. Добавьте товары в корзину для оформления заказа.</p>
