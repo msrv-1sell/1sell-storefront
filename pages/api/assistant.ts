@@ -1,9 +1,11 @@
 import { withStore } from '../../lib/server/store-api';
 import { assistantResultSchema, assistantStatusSchema, publicAssistantError } from '../../lib/store-assistant';
+import { legalMode } from '../../lib/server/store-legal';
 
 export const config = { api: { bodyParser: { sizeLimit: '2kb' } } };
 
 export default withStore(async (req, res, store) => {
+  if (legalMode() !== 'pilot') return res.status(403).json({ error: 'store_legal_unavailable' });
   if (req.method !== 'GET' && req.method !== 'POST') {
     res.setHeader('Allow', 'GET, POST');
     return res.status(405).end();

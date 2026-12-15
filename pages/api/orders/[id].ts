@@ -1,5 +1,6 @@
 import { withStore } from '../../../lib/server/store-api'
 import { forwardBuyerRequest } from '../../../lib/server/buyer-proxy'
+import { legalMode } from '../../../lib/server/store-legal'
 
 const acceptanceHeader = { saleTermsVersion: true } as const
 
@@ -9,6 +10,7 @@ export default withStore((req, res, store) => {
     return res.status(400).json({ error: 'order_id required' })
   }
   if (token !== undefined) {
+    if (legalMode() !== 'pilot') return res.status(403).json({ error: 'Guest order link unavailable' })
     if (typeof token !== 'string' || !token) {
       return res.status(400).json({ error: 'Invalid guest token' })
     }

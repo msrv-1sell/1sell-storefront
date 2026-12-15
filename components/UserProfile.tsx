@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Session, setSession } from '../lib/session'
 import { useToast } from '../lib/toast'
+import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms'
 
 interface UserProfileProps {
   session: Session
@@ -8,6 +9,7 @@ interface UserProfileProps {
 }
 
 const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
+  const { legal, privacy } = useStorePolicies()
   const [showProfile, setShowProfile] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [profileData, setProfileData] = useState({
@@ -237,6 +239,7 @@ const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
             }}>
               Редактирование профиля
             </h3>
+            {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
 
             <div style={{ marginBottom: 16 }}>
               <label style={{

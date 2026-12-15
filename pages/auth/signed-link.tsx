@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
 import { setSession } from '../../lib/session'
+import { useStorePolicies } from '../../components/SaleTerms'
 
 export default function SignedLinkPage() {
   const router = useRouter()
+  const { optionalFeaturesAllowed, pending } = useStorePolicies()
   const [msg, setMsg] = useState<string>('Подтверждаем ссылку...')
   const [err, setErr] = useState<string | null>(null)
 
@@ -32,13 +34,15 @@ export default function SignedLinkPage() {
         setErr(String(e?.message || e))
       }
     }
-    if (router.isReady) run()
-  }, [router])
+    if (router.isReady && optionalFeaturesAllowed) run()
+  }, [optionalFeaturesAllowed, router])
 
   return (
     <div style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
       <h1>Подтверждение входа</h1>
-      {err ? <p style={{ color: '#b00' }}>{err}</p> : <p style={{ color: '#2563eb' }}>{msg}</p>}
+      {!pending && !optionalFeaturesAllowed
+        ? <p>Откройте <a href="/account">страницу входа</a>, чтобы продолжить.</p>
+        : err ? <p style={{ color: '#b00' }}>{err}</p> : <p style={{ color: '#2563eb' }}>{msg}</p>}
     </div>
   )
 }

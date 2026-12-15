@@ -19,7 +19,17 @@ export type SaleTerms = {
 export type SaleTermsState = { terms: SaleTerms | null; required: boolean }
 
 export type PrivacyNotice = { version: string; url: string }
-export type PublicSaleTermsState = SaleTermsState & { privacy?: PrivacyNotice }
+export type StoreLegalAdmission = { collectionAllowed: boolean; checkoutAllowed: boolean }
+export type PublicSaleTermsState = SaleTermsState & {
+  privacy?: PrivacyNotice
+  complaints?: string
+  legal?: StoreLegalAdmission
+}
+export type StorePolicyProps = {
+  privacyNotice?: PrivacyNotice | null
+  complaints?: string | null
+  legal?: StoreLegalAdmission
+}
 
 export function formatSaleAmount(value: number | string, currency = 'RUB') {
   return new Intl.NumberFormat('ru-RU', { style: 'currency', currency }).format(Number(value))

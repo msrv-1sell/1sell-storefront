@@ -1,6 +1,8 @@
 import { shippingQuoteRequestSchema, shippingQuoteSchema } from '../../../../lib/checkout-providers'
 import { checkoutProviderUrl } from '../../../../lib/server/checkout-providers'
 import { withStore } from '../../../../lib/server/store-api'
+import { storeSaleTerms } from '../../../../lib/server/sale-terms'
+import { legalMode } from '../../../../lib/server/store-legal'
 
 export const config = { api: { bodyParser: { sizeLimit: '32kb' } } }
 
@@ -11,6 +13,9 @@ export default withStore(async (req, res, store) => {
     return res.status(405).end()
   }
   if (req.headers['x-requested-with'] !== 'storefront') return res.status(403).end()
+  if (legalMode() !== 'pilot' && !(await storeSaleTerms(store)).terms) {
+    return res.status(403).json({ error: 'store_legal_unavailable' })
+  }
   const request = shippingQuoteRequestSchema.safeParse(req.body)
   if (!request.success) return res.status(422).json({ error: 'invalid_shipping_quote_request' })
 

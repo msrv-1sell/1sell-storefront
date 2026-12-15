@@ -1,6 +1,6 @@
-import { SaleTermsConsent, SellerTerms } from '../../../components/SaleTerms'
-import { formatSaleAmount, readAcceptedSaleTermsVersion, type PrivacyNotice, type SaleTermsState } from '../../../lib/sale-terms'
-import { storePrivacyNotice } from '../../../lib/server/privacy-notice'
+import { PrivacyPolicyLink, SaleTermsConsent, SellerTerms, useStorePolicies } from '../../../components/SaleTerms'
+import { formatSaleAmount, readAcceptedSaleTermsVersion, type SaleTermsState, type StorePolicyProps } from '../../../lib/sale-terms'
+import { storePolicyProps } from '../../../lib/server/store-legal'
 import { storeSaleTerms } from '../../../lib/server/sale-terms'
 import { createStoreApi } from '../../../lib/server/store-api'
 import { resolveStoreWithCore } from '../../../lib/server/store-domain'
@@ -105,6 +105,7 @@ function PurchaseStatus({ endpoint, token, login, acceptedVersion }: { endpoint:
 }
 
 function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string; login: string; saleTerms?: SaleTermsState }) {
+  const { legal, privacy } = useStorePolicies()
   const [acceptedTerms, setAcceptedTerms] = useState<string>()
   const [acceptedVersion, setAcceptedVersion] = useState<string>()
 
@@ -115,7 +116,8 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
   const terms = saleTerms?.terms?.tenantId === quote?.tenant_id ? saleTerms?.terms : null
   const termsKey = terms ? JSON.stringify([terms.tenantId, terms.version]) : undefined
   const accepted = termsKey !== undefined && acceptedTerms === termsKey
-  const canConfirm = !saleTerms?.required || accepted
+  const checkoutAllowed = legal?.checkoutAllowed !== false
+  const canConfirm = checkoutAllowed && (!saleTerms?.required || accepted)
   const endpoint = `/api/agent-checkout/quotes/${encodeURIComponent(id)}`
 
   useEffect(() => {
@@ -207,11 +209,12 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
         <dt>Итого</dt><dd>{amount(quote.total)}</dd>
       </dl>
       <p>Действует до {new Date(quote.expires_at).toLocaleString('ru-RU')}</p>
-      {terms && quote.status === 'pending' && <>
+      {checkoutAllowed && terms && quote.status === 'pending' && <>
         <SellerTerms terms={terms} />
+        {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
         <SaleTermsConsent accepted={accepted} onChange={value => setAcceptedTerms(value ? termsKey : undefined)} />
       </>}
-      {saleTerms?.required && !terms && quote.status === 'pending' &&
+      {(!checkoutAllowed || saleTerms?.required && !terms) && quote.status === 'pending' &&
         <p role="status">Условия продажи для этого магазина недоступны.</p>}
       {error && <p role="status">{quoteError(error)}</p>}
       {quote.status === 'confirmed' ? (
@@ -220,17 +223,18 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
           <p>Покупка подтверждена. Агент может продолжить оформление.</p>
           <PurchaseStatus endpoint={endpoint + '/purchase'} token={token} login={login} acceptedVersion={acceptedVersion} />
         </>
-      ) : !expired && status !== 409 && (
+      ) : checkoutAllowed && !expired && status !== 409 && (
         <button type="button" onClick={confirm} disabled={busy || !canConfirm}>Подтвердить покупку на {amount(quote.total)}</button>
       )}
     </>
   )
 }
 
-type QuoteProps = { id: string; saleTerms?: SaleTermsState; privacyNotice?: PrivacyNotice | null }
+type QuoteProps = StorePolicyProps & { id: string; saleTerms?: SaleTermsState }
 
 export default function QuotePage({ id, saleTerms }: QuoteProps) {
   const token = useBuyerToken()
+  const { legal, terms } = useStorePolicies()
   const login = buyerLoginHref(`/agent-checkout/quotes/${encodeURIComponent(id)}`)
   return (
     <>
@@ -239,7 +243,7 @@ export default function QuotePage({ id, saleTerms }: QuoteProps) {
         <h1>Подтверждение покупки</h1>
         {token === undefined && <p>Загружаем расчёт…</p>}
         {token === null && <p><a href={login}>Войдите</a>, чтобы открыть расчёт.</p>}
-        {token && <BuyerQuote key={JSON.stringify([id, token])} id={id} token={token} login={login} saleTerms={saleTerms} />}
+        {token && <BuyerQuote key={JSON.stringify([id, token])} id={id} token={token} login={login} saleTerms={legal ? terms : saleTerms} />}
       </main>
     </>
   )
@@ -251,5 +255,6 @@ export const getServerSideProps: GetServerSideProps<QuoteProps> = async ({ param
   res.setHeader('Cache-Control', 'private, no-store')
   const store = await resolveStoreWithCore(req?.headersDistinct?.host ?? req?.headers.host)
   if (!store) return { notFound: true }
-  return { props: { id, saleTerms: await storeSaleTerms(createStoreApi(store)), privacyNotice: storePrivacyNotice(store) } }
+  const saleTerms = await storeSaleTerms(createStoreApi(store))
+  return { props: { id, saleTerms, ...storePolicyProps(store, saleTerms) } }
 }

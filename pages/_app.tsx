@@ -1,4 +1,4 @@
-import { PrivacyPolicyLink, SaleTermsProvider, SellerTerms, useStorePolicies } from "../components/SaleTerms";
+import { PrivacyPolicyLink, SaleTermsProvider, SellerTerms, StoreUnavailable, useStorePolicies } from "../components/SaleTerms";
 import type { AppProps, NextWebVitalsMetric } from "next/app";
 import { useEffect, useState } from "react";
 import { CartProvider, useCart } from "../lib/cart_context";
@@ -6,11 +6,11 @@ import { ToastProvider } from "../lib/toast";
 import { I18nProvider, useI18n } from "../lib/i18n";
 import Head from "next/head";
 import { AppearanceProvider } from "../components/StoreAppearance";
-import { initSentry, sendWebVital } from "../lib/monitoring";
+import { sendWebVital, setBrowserMonitoringAllowed } from "../lib/monitoring";
+import { isExistingOrderPage, storeComplaintsLabel } from "../lib/legal-publication";
 import "../styles/globals.css";
 
-export default function App({ Component, pageProps }: AppProps) {
-  initSentry();
+export default function App({ Component, pageProps, router }: AppProps) {
   useEffect(() => {
     const origin = process.env.NEXT_PUBLIC_STANDALONE_PWA_ORIGIN;
     if (!origin || window.location.protocol !== 'https:' || window.location.origin !== origin ||
@@ -24,26 +24,50 @@ export default function App({ Component, pageProps }: AppProps) {
   return (
     <I18nProvider>
       <ToastProvider>
-        <CartProvider>
-          <Head>
-            {process.env.NEXT_PUBLIC_CORE_API_BASE_URL && require('react').createElement('link', { rel: 'preconnect', href: process.env.NEXT_PUBLIC_CORE_API_BASE_URL })}
-            {/* Use createElement in dev to avoid jsxDEV edge in some toolchains */}
-            {require('react').createElement('meta', { name: 'theme-color', content: '#111827' })}
-          </Head>
-          <AppearanceProvider>
-            <SaleTermsProvider terms={pageProps.saleTerms} privacy={pageProps.privacyNotice}>
+        <SaleTermsProvider terms={pageProps.saleTerms} privacy={pageProps.privacyNotice}
+          complaints={pageProps.complaints} legal={pageProps.legal} page={router.asPath}>
+          <StoreProviders>
+              <Head>
+                {/* Use createElement in dev to avoid jsxDEV edge in some toolchains */}
+                {require('react').createElement('meta', { name: 'theme-color', content: '#111827' })}
+              </Head>
+              <OptionalServices />
               <SkipLink />
               <main id="main">
-                <Component {...pageProps} />
+                <StorePage pathname={router.pathname}><Component {...pageProps} /></StorePage>
               </main>
               <SaleTermsFooter showSeller={!pageProps.saleTerms} />
               <LangSwitcher />
-            </SaleTermsProvider>
-          </AppearanceProvider>
-        </CartProvider>
+          </StoreProviders>
+        </SaleTermsProvider>
       </ToastProvider>
     </I18nProvider>
   );
+}
+
+function StoreProviders({ children }: { children: React.ReactNode }) {
+  const { legal } = useStorePolicies();
+  const enabled = legal?.collectionAllowed !== false;
+  return <CartProvider enabled={enabled}><AppearanceProvider enabled={enabled}>{children}</AppearanceProvider></CartProvider>;
+}
+
+function StorePage({ children, pathname }: { children: React.ReactNode; pathname: string }) {
+  const { legal, pending } = useStorePolicies();
+  if (legal?.collectionAllowed === false && !isExistingOrderPage(pathname)) {
+    return pending ? <p role="status">Проверяем доступность витрины…</p> : <StoreUnavailable />;
+  }
+  return children;
+}
+
+function OptionalServices() {
+  const { optionalFeaturesAllowed } = useStorePolicies();
+  useEffect(() => {
+    setBrowserMonitoringAllowed(optionalFeaturesAllowed);
+    return () => setBrowserMonitoringAllowed(false);
+  }, [optionalFeaturesAllowed]);
+  return optionalFeaturesAllowed && process.env.NEXT_PUBLIC_CORE_API_BASE_URL
+    ? <Head><link rel="preconnect" href={process.env.NEXT_PUBLIC_CORE_API_BASE_URL} /></Head>
+    : null;
 }
 
 export function reportWebVitals(metric: NextWebVitalsMetric) {
@@ -82,12 +106,13 @@ function SkipLink() {
 
 
 function SaleTermsFooter({ showSeller }: { showSeller: boolean }) {
-  const { terms, privacy } = useStorePolicies();
+  const { terms, privacy, complaints } = useStorePolicies();
   const sellerTerms = showSeller ? terms?.terms : null;
-  return sellerTerms || privacy ? (
+  return sellerTerms || privacy || complaints ? (
     <footer style={{ maxWidth: 1200, margin: "0 auto", padding: 16 }}>
       {sellerTerms && <SellerTerms terms={sellerTerms} current />}
       {privacy && <PrivacyPolicyLink notice={privacy} />}
+      {complaints && <p><a href={complaints} target="_blank" rel="noopener noreferrer">{storeComplaintsLabel}</a></p>}
     </footer>
   ) : null;
 }

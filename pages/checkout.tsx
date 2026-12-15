@@ -1,8 +1,8 @@
 import type { GetServerSideProps } from "next";
 import type { components } from "../lib/generated/core";
-import { PrivacyPolicyLink, SaleTermsConsent, SellerTerms } from "../components/SaleTerms";
-import { formatSaleAmount, type PrivacyNotice, type SaleTermsState } from "../lib/sale-terms";
-import { storePrivacyNotice } from "../lib/server/privacy-notice";
+import { PrivacyPolicyLink, SaleTermsConsent, SellerTerms, StoreUnavailable, useStorePolicies } from "../components/SaleTerms";
+import { formatSaleAmount, type SaleTermsState, type StorePolicyProps } from "../lib/sale-terms";
+import { legalMode, storePolicyProps } from "../lib/server/store-legal";
 import { storeSaleTerms } from "../lib/server/sale-terms";
 import {
   checkoutProvidersSchema, emptyCheckoutProviders, formatShippingWindow, recipientAddressSchema,
@@ -86,9 +86,8 @@ const resolveErrorMessage = (payload: any, fallback: string): string => {
   return fallback;
 };
 
-type CheckoutProps = {
+type CheckoutProps = StorePolicyProps & {
   saleTerms?: SaleTermsState;
-  privacyNotice?: PrivacyNotice | null;
   saas?: boolean;
   providers?: CheckoutProviders;
 };
@@ -113,11 +112,22 @@ export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ re
   const store = await resolveStoreWithCore(req?.headersDistinct?.host ?? req?.headers.host);
   if (!store) return { notFound: true };
   const api = createStoreApi(store);
-  const [saleTerms, providers] = await Promise.all([storeSaleTerms(api), storeCheckoutProviders(api)]);
-  return { props: { saas: Boolean(store.hostname), saleTerms, providers, privacyNotice: storePrivacyNotice(store) } };
+  const termsRequest = storeSaleTerms(api);
+  const providersRequest = legalMode() === 'pilot' ? storeCheckoutProviders(api)
+    : termsRequest.then(policy => policy.terms ? storeCheckoutProviders(api) : emptyCheckoutProviders);
+  const [saleTerms, providers] = await Promise.all([termsRequest, providersRequest]);
+  return { props: { saas: Boolean(store.hostname), saleTerms, providers, ...storePolicyProps(store, saleTerms) } };
 };
 
-export default function CheckoutPage({ saleTerms, privacyNotice, saas, providers = emptyCheckoutProviders }: CheckoutProps) {
+export default function CheckoutPage(props: CheckoutProps) {
+  const { legal, terms, privacy } = useStorePolicies();
+  const admission = legal ?? props.legal;
+  if (admission && !admission.checkoutAllowed) return <StoreUnavailable checkout={admission.collectionAllowed} />;
+  return <CheckoutForm {...props} saleTerms={legal ? terms : props.saleTerms}
+    privacyNotice={legal ? privacy : props.privacyNotice} />;
+}
+
+function CheckoutForm({ saleTerms, privacyNotice, saas, providers = emptyCheckoutProviders }: CheckoutProps) {
   const [acceptedTerms, setAcceptedTerms] = useState<string>();
   const [manualAddress, setManualAddress] = useState(false);
   const [deliveryChoice, setDeliveryChoice] = useState<Fulfillment>();

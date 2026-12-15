@@ -55,6 +55,7 @@ for (const width of [320, 390, 768, 1280, 1479, 1724]) {
     const placed = { offer_id: blue.id, qty: 1, title: product.title, variant_label: 'Цвет Синий · Объём 18 л', price: 123456.78 }
 
     await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
+    await page.route('**/api/meta/sale-terms', route => route.fulfill({ json: { required: false, terms: null } }))
     await page.route('**/api/catalog/products?**', route => route.fulfill({ json: { items: [product], total: 1 } }))
     await page.route(`**/api/catalog/products/${product.id}`, route => route.fulfill({ json: product }))
     await page.route(`**/api/catalog/offers?product_id=${product.id}`, route => route.fulfill({ json: [regular, blue] }))

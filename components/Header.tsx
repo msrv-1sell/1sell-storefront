@@ -7,6 +7,7 @@ import { useI18n } from '../lib/i18n';
 import { getSession, setSession as persistSession, Session, sessionEventName } from '../lib/session';
 import UserProfile from './UserProfile';
 import { AppearanceNavigation, useStoreAppearance } from './StoreAppearance';
+import { useStorePolicies } from './SaleTerms';
 
 interface HeaderProps {
   onSearch?: (query: string) => void;
@@ -20,6 +21,8 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
   const { cart } = useCart();
   const appearance = useStoreAppearance();
   const { t, lang } = useI18n();
+  const { legal, privacy, pending } = useStorePolicies();
+  const mayCollect = !pending && legal?.collectionAllowed !== false;
 
   const updateSession = useCallback(() => {
     setSessionState(getSession());
@@ -57,6 +60,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!mayCollect) return;
     if (searchQuery.trim()) {
       if (onSearch) {
         onSearch(searchQuery.trim());
@@ -105,7 +109,10 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
         </Link>
 
         {/* Поиск - по центру */}
-        <form className="storefront-search" onSubmit={handleSearch}>
+        {mayCollect && <form className="storefront-search" onSubmit={handleSearch}>
+          {legal && privacy && <a href={privacy.url} rel="noopener noreferrer" target="_blank" className="store-privacy-link">
+            Политика обработки персональных данных
+          </a>}
           <div style={{ position: 'relative' }}>
             <input
               type="text"
@@ -144,7 +151,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
               🔍
             </button>
           </div>
-        </form>
+        </form>}
 
         {/* Навигация */}
         <nav style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
@@ -181,7 +188,9 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
               </div>
             )}
           </Link>
-          {session ? (
+          {session && !mayCollect ? (
+            <Link href="/account#tab=orders">Мои заказы</Link>
+          ) : session ? (
             <UserProfile session={session} onLogout={handleLogout} />
           ) : (
             <Link href="/account" style={{

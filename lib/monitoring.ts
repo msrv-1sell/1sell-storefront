@@ -54,6 +54,12 @@ export const monitoringConfig = {
 
 let sentryInstance: SentryModule | null | undefined;
 let sentryInitialized = false;
+let browserMonitoringAllowed = false;
+
+export function setBrowserMonitoringAllowed(allowed: boolean) {
+  browserMonitoringAllowed = allowed;
+  if (allowed) initSentry();
+}
 
 function loadSentry(): SentryModule | null {
   if (sentryInstance !== undefined) {
@@ -152,6 +158,7 @@ export function forwardWebVitalToSentry(metric: WebVital) {
 }
 
 export async function sendWebVital(metric: WebVital) {
+  if (IS_BROWSER && !browserMonitoringAllowed) return;
   const payload = projectWebVital(metric);
   forwardWebVitalToSentry(payload);
   try {

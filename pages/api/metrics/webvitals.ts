@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { forwardWebVitalToSentry, initSentry, projectWebVital } from "../../../lib/monitoring";
 import { persistWebVital } from "../../../lib/server/metrics-store";
+import { legalMode } from "../../../lib/server/store-legal";
 
 export const config = {
   api: { bodyParser: { sizeLimit: "2kb" } },
@@ -15,6 +16,10 @@ function isNonNegativeNumber(value: unknown): value is number {
 }
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (legalMode() !== 'pilot') {
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.status(403).json({ error: "store_legal_unavailable" });
+  }
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     return res.status(405).json({ error: "Method Not Allowed" });

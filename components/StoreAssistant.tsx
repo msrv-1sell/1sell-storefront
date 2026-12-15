@@ -14,7 +14,7 @@ const failureMessages = {
 const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 });
 
 export default function StoreAssistant() {
-  const { privacy } = useStorePolicies();
+  const { privacy, optionalFeaturesAllowed } = useStorePolicies();
   const [enabled, setEnabled] = useState(false);
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<AssistantResult['items']>([]);
@@ -24,6 +24,7 @@ export default function StoreAssistant() {
   const blocked = failure === 'exhausted' || failure === 'disabled';
 
   useEffect(() => {
+    if (!optionalFeaturesAllowed) return;
     const controller = new AbortController();
     fetch('/api/assistant', { signal: controller.signal })
       .then(async response => {
@@ -31,11 +32,11 @@ export default function StoreAssistant() {
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, []);
+  }, [optionalFeaturesAllowed]);
 
   async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || blocked) return;
+    if (!optionalFeaturesAllowed || pending || blocked) return;
     setPending(true);
     setMessage('');
     setItems([]);
@@ -61,7 +62,7 @@ export default function StoreAssistant() {
     }
   }
 
-  if (!enabled || privacy === undefined) return null;
+  if (!optionalFeaturesAllowed || !enabled || privacy === undefined) return null;
   return (
     <section className={styles.panel} aria-labelledby="store-assistant-title">
       <h2 id="store-assistant-title">Помощник по подбору товаров</h2>

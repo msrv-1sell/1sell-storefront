@@ -1,6 +1,7 @@
 import { withStore } from '../../../../../lib/server/store-api'
 import { forwardBuyerRequest } from '../../../../../lib/server/buyer-proxy'
 import { acceptsTerms, storeSaleTerms } from '../../../../../lib/server/sale-terms'
+import { legalMode } from '../../../../../lib/server/store-legal'
 
 export default withStore(async (req, res, store) => {
   const { id } = req.query
@@ -13,6 +14,9 @@ export default withStore(async (req, res, store) => {
   }
 
   const policy = await storeSaleTerms(store)
+  if (legalMode() !== 'pilot' && !policy.terms) {
+    return res.status(403).json({ error: 'store_legal_unavailable' })
+  }
   if (!policy.required) {
     return forwardBuyerRequest(req, res, store, path + '/confirm', 'POST', undefined, undefined, { saleTermsVersion: true })
   }

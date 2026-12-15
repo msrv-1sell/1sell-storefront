@@ -27,7 +27,7 @@ function storefrontCart(cart: ServerCart): Cart {
   })) });
 }
 
-export function CartProvider({ children }: { children: React.ReactNode }) {
+export function CartProvider({ children, enabled = true }: { children: React.ReactNode; enabled?: boolean }) {
   const [cart, setCart] = useState<Cart>({ items: [] });
   const [isLoading, setIsLoading] = useState(false);
   const { show } = useToast();
@@ -40,16 +40,22 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   
 
   const loadCartFromServer = useCallback(async () => {
+    if (!enabled) return;
     try {
       const response = await cartClient.getCart();
       if (response.data) setCart(storefrontCart(response.data));
     } catch (e) {
       console.error('Failed to load cart from server:', e);
     }
-  }, []);
+  }, [enabled]);
 
   // Всегда загружаем корзину при инициализации (HttpOnly cookie недоступно из JS)
   useEffect(() => {
+    if (!enabled) {
+      setCart({ items: [] });
+      setIsLoading(false);
+      return;
+    }
     let cancelled = false;
     setIsLoading(true);
     loadCartFromServer().catch(() => {
@@ -62,12 +68,13 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [loadCartFromServer]);
+  }, [enabled, loadCartFromServer]);
 
   const value = useMemo<CartContextValue>(() => ({
     cart,
     isLoading,
     add: async (item) => {
+      if (!enabled) return;
       setIsLoading(true);
 
       const { title, qty = 1 } = item;
@@ -152,6 +159,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       }
     },
     remove: async (productId) => {
+      if (!enabled) return;
       // Сохраняем для возможного отката
       const prevItem = cart.items.find(i => i.productId === productId);
       
@@ -181,6 +189,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       }
     },
     update: async (productId, qty) => {
+      if (!enabled) return;
       // Сохраняем для возможного отката
       const prevQty = cart.items.find(i => i.productId === productId)?.qty || 0;
       
@@ -207,6 +216,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       }
     },
     clear: async (expected = cart.items.map(item => ({ offer_id: item.productId, qty: item.qty }))) => {
+      if (!enabled) return;
       setIsLoading(true);
       try {
         const { data, etag, error } = await cartClient.getCart();
@@ -235,7 +245,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setIsLoading(false);
       }
     },
-  }), [cart, isLoading, loadCartFromServer, show]);
+  }), [cart, enabled, isLoading, loadCartFromServer, show]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

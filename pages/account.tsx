@@ -7,10 +7,11 @@ import { useToast } from "../lib/toast";
 import useSWR from 'swr'
 import Header from "../components/Header";
 import LoginForm from "../components/LoginForm";
+import { PrivacyPolicyLink, StoreUnavailable, useStorePolicies } from "../components/SaleTerms";
 import { AddressForm as SharedAddressForm } from "../components/AddressForm";
 import { useAddressConfig } from "../lib/hooks/useAddressConfig";
-import type { PrivacyNotice } from "../lib/sale-terms";
-import { storePrivacyNotice } from "../lib/server/privacy-notice";
+import type { StorePolicyProps } from "../lib/sale-terms";
+import { legacyPaymentMethodsAllowed, storePolicyProps } from "../lib/server/store-legal";
 import { resolveStoreWithCore } from "../lib/server/store-domain";
 import {
   formValueToUserAddressPayload,
@@ -69,14 +70,19 @@ function AddressForm({ initial = null, submitLabel, onSubmit, onCancel, busy = f
   );
 }
 
-export const getServerSideProps: GetServerSideProps<{ privacyNotice: PrivacyNotice | null }> = async ({ req, res }) => {
+type AccountProps = StorePolicyProps & { legacyPaymentMethods?: boolean };
+
+export const getServerSideProps: GetServerSideProps<AccountProps> = async ({ req, res }) => {
   res.setHeader("Cache-Control", "private, no-store");
   const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host);
   if (!store) return { notFound: true };
-  return { props: { privacyNotice: storePrivacyNotice(store) } };
+  return { props: { ...storePolicyProps(store), legacyPaymentMethods: legacyPaymentMethodsAllowed() } };
 };
 
-export default function AccountPage() {
+export default function AccountPage({ legacyPaymentMethods = true }: AccountProps) {
+  const { legal, privacy, pending } = useStorePolicies();
+  const mayCollect = !pending && legal?.collectionAllowed !== false;
+  const mayManageLegacyPaymentMethods = mayCollect && !legal && legacyPaymentMethods;
   const [session, setSess] = useState<Session>(null);
   const [reauth, setReauth] = useState(false);
   const [addresses, setAddresses] = useState<UserAddress[]>([]);
@@ -91,7 +97,7 @@ export default function AccountPage() {
   const [tracking, setTracking] = useState(false);
   const editingAddress = useMemo(() => addresses.find((a) => a.id === editingAddressId) || null, [addresses, editingAddressId]);
   const { data: orders, error: ordersError, isLoading: ordersLoading, mutate: reloadOrders } = useSWR(
-    session?.token && !reauth ? ['/api/account/orders?limit=50', session.token] as const : null,
+    session?.token && (!reauth || !mayCollect) ? ['/api/account/orders?limit=50', session.token] as const : null,
     async ([path, token]): Promise<Array<{ id: string; status: string; total: number | null; currency: string | null }>> => {
       const response = await buyerFetch(path, token);
       if (!response.ok) {
@@ -289,7 +295,7 @@ export default function AccountPage() {
   }, []);
   // OAuth callback via URL param
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !mayCollect) return;
     const usp = new URLSearchParams(window.location.search);
     const oauthEmail = usp.get('oauth_email');
     const oauthProvider = usp.get('oauth_provider');
@@ -331,7 +337,7 @@ export default function AccountPage() {
       const url = `${window.location.pathname}${usp.toString() ? '?' + usp.toString() : ''}${window.location.hash}`;
       window.history.replaceState(null, '', url);
     }
-  }, [session, show]);
+  }, [mayCollect, session, show]);
 
 
   useEffect(() => {
@@ -347,15 +353,15 @@ export default function AccountPage() {
   }, [tab]);
 
   useEffect(() => {
-    if (!session) {
+    if (!session || !mayCollect) {
       setAddresses([]);
       setMethods([]);
       return;
     }
 
     refreshAddresses();
-    refreshMethods();
-  }, [session, refreshAddresses, refreshMethods]);
+    if (mayManageLegacyPaymentMethods) refreshMethods();
+  }, [mayCollect, mayManageLegacyPaymentMethods, session, refreshAddresses, refreshMethods]);
 
   const handleLogin = (newSession: Session) => {
     setSess(newSession);
@@ -364,7 +370,8 @@ export default function AccountPage() {
     else setReauth(false);
   };
 
-  if (!session || reauth) {
+  if (!session || reauth && mayCollect) {
+    if (!mayCollect) return <StoreUnavailable />;
     return (
       <>
         <Header />
@@ -393,14 +400,16 @@ export default function AccountPage() {
           <h1>Личный кабинет</h1>
         </div>
         <div>Вы вошли как: {session.email}</div>
-        {session.token && <AgentGrant key={session.token} token={session.token} />}
+        {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
+        {!mayCollect && <p role="status">Новые действия временно недоступны. Ранее оформленные заказы доступны ниже.</p>}
+        {session.token && mayCollect && legal?.checkoutAllowed !== false && <AgentGrant key={session.token} token={session.token} />}
       <nav style={{ display: 'flex', gap: 8, marginTop: 12 }}>
         <button onClick={() => setTab('orders')} aria-pressed={tab==='orders'}>Заказы</button>
-        <button onClick={() => setTab('addresses')} aria-pressed={tab==='addresses'}>Адреса</button>
-        <button onClick={() => setTab('methods')} aria-pressed={tab==='methods'}>Платёжные методы</button>
+        {mayCollect && <button onClick={() => setTab('addresses')} aria-pressed={tab==='addresses'}>Адреса</button>}
+        {mayManageLegacyPaymentMethods && <button onClick={() => setTab('methods')} aria-pressed={tab==='methods'}>Платёжные методы</button>}
       </nav>
 
-      {tab === 'orders' && (
+      {(tab === 'orders' || !mayCollect || tab === 'methods' && !mayManageLegacyPaymentMethods) && (
         <div>
           <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
             <button onClick={() => { void reloadOrders(); }} disabled={!session.token || ordersLoading}>Загрузить заказы</button>
@@ -419,7 +428,7 @@ export default function AccountPage() {
         </div>
       )}
 
-      {tab === 'addresses' && (
+      {mayCollect && tab === 'addresses' && (
         <section style={{ marginTop: 24, display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <h2 style={{ margin: 0 }}>Адреса доставки</h2>
@@ -551,7 +560,7 @@ export default function AccountPage() {
         </section>
       )}
 
-      {tab === 'methods' && (<>
+      {mayManageLegacyPaymentMethods && tab === 'methods' && (<>
       <h2 style={{ marginTop: 24 }}>Платёжные методы</h2>
       <div style={{ display: "flex", gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
         <input placeholder="Последние 4 цифры" value={pmLast4} onChange={(e) => setPmLast4(e.target.value)} style={{ borderColor: pmLast4 && !/^[0-9]{4}$/.test(pmLast4) ? '#b00' : undefined }} />

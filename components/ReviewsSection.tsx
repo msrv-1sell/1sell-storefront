@@ -1,6 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import useSWRInfinite from 'swr/infinite';
 import { getProductReviews, Review, ReviewsResponse } from '../lib/api';
+import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms';
 
 interface ReviewsSectionProps {
   productId: string;
@@ -8,6 +9,13 @@ interface ReviewsSectionProps {
 
 const ReviewsSection: React.FC<ReviewsSectionProps> = ({ productId }) => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const { legal, pending, privacy } = useStorePolicies();
+  const mayRead = !pending && legal?.collectionAllowed !== false;
+  const reviewsKey = (index: number, previous: ReviewsResponse | null) => {
+    if (!mayRead || !isExpanded) return null;
+    if (index > 0 && (!previous?.pagination.has_more || !previous.pagination.cursor)) return null;
+    return ['reviews', productId, previous?.pagination.cursor, privacy?.version] as const;
+  };
 
   // Используем SWR Infinite для ленивой загрузки отзывов
   const {
@@ -17,16 +25,9 @@ const ReviewsSection: React.FC<ReviewsSectionProps> = ({ productId }) => {
     isValidating,
     size,
     setSize,
-  } = useSWRInfinite<ReviewsResponse>(
-    (index) => {
-      if (!isExpanded) return null; // Не загружаем, пока не развернуто
-      return `reviews-${productId}-${index}`;
-    },
-    async (key, { data: currentData }) => {
-      const index = parseInt(key.split('-').pop() || '0');
-      const cursor = index > 0 ? currentData?.[index - 1]?.pagination.cursor : undefined;
-      return await getProductReviews(productId, cursor);
-    },
+  } = useSWRInfinite<ReviewsResponse, Error, typeof reviewsKey>(
+    reviewsKey,
+    ([, id, cursor]) => getProductReviews(id, cursor, Boolean(legal)),
     {
       revalidateFirstPage: false,
       revalidateAll: false,
@@ -34,7 +35,8 @@ const ReviewsSection: React.FC<ReviewsSectionProps> = ({ productId }) => {
   );
 
   const reviews = data ? data.flatMap(page => page.reviews) : [];
-  const hasMore = data ? data[data.length - 1]?.pagination.has_more : false;
+  const pagination = data?.[data.length - 1]?.pagination;
+  const hasMore = Boolean(pagination?.has_more && pagination.cursor);
   const total = data ? data[0]?.pagination.total : 0;
 
   const loadMore = useCallback(() => {
@@ -47,9 +49,11 @@ const ReviewsSection: React.FC<ReviewsSectionProps> = ({ productId }) => {
     setIsExpanded(!isExpanded);
   }, [isExpanded]);
 
+  if (!mayRead) return null;
   if (!isExpanded) {
     return (
       <div className="mt-8">
+        {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
         <button
           onClick={toggleExpanded}
           className="text-blue-600 hover:text-blue-800 font-medium text-lg"
@@ -64,6 +68,7 @@ const ReviewsSection: React.FC<ReviewsSectionProps> = ({ productId }) => {
 
   return (
     <div id="reviews-section" className="mt-8">
+      {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
       <div className="flex items-center justify-between mb-6">
         <h3 className="text-xl font-semibold text-gray-900">
           Отзывы {total ? `(${total})` : ''}

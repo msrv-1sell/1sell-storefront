@@ -1,6 +1,6 @@
 import { withStore } from '../../../lib/server/store-api'
 import { storeSaleTerms } from '../../../lib/server/sale-terms'
-import { storePrivacyNotice } from '../../../lib/server/privacy-notice'
+import { storePolicyProps } from '../../../lib/server/store-legal'
 
 export default withStore(async (req, res, store) => {
   res.setHeader('Cache-Control', 'no-store')
@@ -9,6 +9,11 @@ export default withStore(async (req, res, store) => {
     return res.status(405).end()
   }
   const terms = await storeSaleTerms(store)
-  const privacy = storePrivacyNotice(store)
-  return res.json(privacy ? { ...terms, privacy } : terms)
+  const { privacyNotice, complaints, legal } = storePolicyProps(store, terms)
+  return res.json({
+    ...terms,
+    ...(privacyNotice && { privacy: privacyNotice }),
+    ...(complaints && { complaints }),
+    ...(legal && { legal }),
+  })
 })

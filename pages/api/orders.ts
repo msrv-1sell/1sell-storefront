@@ -2,9 +2,13 @@ import { sendProxyResponse } from '../../lib/server/proxy-response'
 import { guestOrderSessionHeader, readGuestOrderSession, saveGuestOrderSession, validOrderId } from '../../lib/server/guest-order-session'
 import { withStore } from '../../lib/server/store-api'
 import { acceptsTerms, storeSaleTerms } from "../../lib/server/sale-terms";
+import { legalMode } from "../../lib/server/store-legal";
 
 export default withStore(async (req, res, store) => {
   const policy = req.method === "POST" ? await storeSaleTerms(store) : null;
+  if (req.method === "POST" && legalMode() !== "pilot" && !policy?.terms) {
+    return res.status(403).json({ error: "store_legal_unavailable" });
+  }
   const base = store.coreBase(policy?.required ? "http://localhost:8080/api/v1/" : "http://localhost:8080/");
   const coreBase = base.endsWith("/") ? base : base + "/";
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };

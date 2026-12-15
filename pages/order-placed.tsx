@@ -1,10 +1,16 @@
 import type { GetServerSideProps } from 'next'
 import { useState } from 'react'
 import { setSession } from '../lib/session'
+import { PrivacyPolicyLink, useStorePolicies } from '../components/SaleTerms'
+import type { StorePolicyProps } from '../lib/sale-terms'
+import { resolveStoreWithCore } from '../lib/server/store-domain'
+import { storePolicyProps } from '../lib/server/store-legal'
 
-type Props = { id: string | null; email?: string | null }
+type Props = StorePolicyProps & { id: string | null; email?: string | null }
 
 export default function OrderPlaced({ id, email }: Props) {
+  const { legal, pending, privacy } = useStorePolicies()
+  const mayCollect = !pending && legal?.collectionAllowed !== false
   const [otpEmail, setOtpEmail] = useState(email || '')
   const [otp, setOtp] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
@@ -13,6 +19,7 @@ export default function OrderPlaced({ id, email }: Props) {
   const [loading, setLoading] = useState(false)
 
   async function sendCode() {
+    if (!mayCollect) return
     setErr(null); setMsg(null); setLoading(true)
     try {
       const res = await fetch('/api/auth/otp/send', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ email: otpEmail }) })
@@ -25,6 +32,7 @@ export default function OrderPlaced({ id, email }: Props) {
   }
 
   async function verifyCode() {
+    if (!mayCollect) return
     setErr(null); setMsg(null); setLoading(true)
     try {
       const res = await fetch('/api/auth/otp/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ email: otpEmail, otp }) })
@@ -47,8 +55,9 @@ export default function OrderPlaced({ id, email }: Props) {
             <a href="/account#tab=orders"><button>К моим заказам</button></a>
             <a href="/"><button>На главную</button></a>
           </div>
-          <div style={{ marginTop: 24, padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
+          {mayCollect && <div style={{ marginTop: 24, padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
             <h3 style={{ marginTop: 0 }}>Войти для отслеживания заказа</h3>
+            {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
             <div style={{ display:'flex', gap:8, flexWrap:'wrap' }}>
               <input placeholder="Email" value={otpEmail} onChange={e=>setOtpEmail(e.target.value)} />
               <button onClick={sendCode} disabled={loading || !otpEmail}>Отправить код</button>
@@ -61,7 +70,7 @@ export default function OrderPlaced({ id, email }: Props) {
             )}
             {msg && <p style={{ color:'#2563eb' }}>{msg}</p>}
             {err && <p style={{ color:'#b00' }}>{err}</p>}
-          </div>
+          </div>}
         </>
       ) : (
         <>
@@ -73,10 +82,14 @@ export default function OrderPlaced({ id, email }: Props) {
   )
 }
 
-export const getServerSideProps: GetServerSideProps<Props> = async ({ query }) => {
+export const getServerSideProps: GetServerSideProps<Props> = async ({ query, req, res }) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host)
+  if (!store) return { notFound: true }
+  const policy = storePolicyProps(store)
   const id = typeof query.id === 'string' ? query.id : null
-  const email = typeof query.email === 'string' ? query.email : null
-  return { props: { id, email } }
+  const email = !policy.legal && typeof query.email === 'string' ? query.email : null
+  return { props: { id, email, ...policy } }
 }
 
 

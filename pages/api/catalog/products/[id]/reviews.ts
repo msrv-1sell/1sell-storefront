@@ -1,6 +1,13 @@
 import { withStore } from '../../../../../lib/server/store-api'
+import { canCollectStoreData, legalMode } from '../../../../../lib/server/store-legal'
 
 export default withStore(async (req, res, store) => {
+  const enforced = legalMode() !== 'pilot';
+  if (enforced && !canCollectStoreData(store)) return res.status(403).json({ error: 'store_legal_unavailable' });
+  if (enforced && req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    return res.status(405).end();
+  }
   const { id } = req.query;
 
   if (!id || typeof id !== 'string') {
@@ -37,7 +44,7 @@ export default withStore(async (req, res, store) => {
     const data = await upstream.json();
     
     // Устанавливаем кэш на 60 секунд согласно требованиям
-    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', enforced ? 'private, no-store' : 'public, max-age=60, s-maxage=60, stale-while-revalidate=300');
     res.status(200).json(data);
   } catch {
     console.error('catalog.product_reviews.upstream_failed');

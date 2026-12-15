@@ -8,10 +8,14 @@ const AppearanceContext = createContext(standardAppearance);
 export const useStoreAppearance = () => useContext(AppearanceContext).settings;
 export const useStorefrontLayout = () => useContext(AppearanceContext).layout;
 
-export function AppearanceProvider({ children }: { children: ReactNode }) {
+export function AppearanceProvider({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
   const [appearance, setAppearance] = useState(standardAppearance);
   const { settings } = appearance;
   useEffect(() => {
+    if (!enabled) {
+      setAppearance(standardAppearance);
+      return;
+    }
     const controller = new AbortController();
     fetch('/api/appearance', { signal: controller.signal, cache: 'no-store' })
       .then(response => response.ok ? response.json() : null)
@@ -22,7 +26,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [enabled]);
 
   const style = settings ? {
     '--appearance-accent': settings.accent,

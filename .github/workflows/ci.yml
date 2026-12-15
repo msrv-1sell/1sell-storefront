@@ -39,3 +39,5 @@ jobs:
         run: npm exec --no -- playwright test --config playwright-order-payment.config.ts
       - name: Test checkout providers
         run: npm exec --no -- playwright test --config playwright-checkout-providers.config.ts
+      - name: Storefront legal admission
+        run: npm exec --no -- playwright test --config playwright-store-legal.config.ts

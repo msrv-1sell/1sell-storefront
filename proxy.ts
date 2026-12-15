@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveStoreWithCore } from './lib/server/store-domain'
 import { SESSION_COOKIE_NAME, validateSessionToken } from './lib/server/session-token'
+import { canCollectStoreData, isExistingOrderApi, legalMode, legacyPaymentMethodsAllowed, storeUnavailableHtml } from './lib/server/store-legal'
+import { isExistingOrderPage } from './lib/legal-publication'
+
+function legalDenied() {
+  return NextResponse.json({ error: 'store_legal_unavailable' }, {
+    status: 403, headers: { 'Cache-Control': 'private, no-store' },
+  })
+}
 
 function buildLoginUrl(request: NextRequest, pathname: string) {
   const loginUrl = new URL('/account', request.url)
@@ -12,21 +20,52 @@ function buildLoginUrl(request: NextRequest, pathname: string) {
  * Proxy для обработки аутентификации и авторизации
  */
 export async function proxy(request: NextRequest) {
-  if (!await resolveStoreWithCore(request.headers?.get('host'))) {
+  const { pathname } = request.nextUrl
+  const mode = legalMode()
+  const isApi = pathname === '/api' || pathname.startsWith('/api/')
+  const path = pathname.replace(/\/$/, '')
+  if (path === '/api/account/payment_methods' && !legacyPaymentMethodsAllowed()) return legalDenied()
+  if (isApi && mode === 'pilot') return NextResponse.next()
+
+  const store = await resolveStoreWithCore(request.headers?.get('host'))
+  if (!store) {
     return new NextResponse('Unknown storefront', {
       status: 404,
       headers: { 'Cache-Control': 'private, no-store' },
     })
   }
-  const { pathname } = request.nextUrl
+  if (isApi) {
+    const unavailable = ['/api/assistant', '/api/metrics/webvitals']
+    const publicLegalState = path === '/api/meta/sale-terms' && request.method === 'GET'
+    const existingOrder = Boolean(store.hostname) && isExistingOrderApi(path, request.method)
+    if (unavailable.includes(path) || path.startsWith('/api/payments/') ||
+        (!publicLegalState && !existingOrder && !canCollectStoreData(store))) {
+      return legalDenied()
+    }
+    if (request.method !== 'GET' && /^\/api\/catalog\/products\/[^/]+\/reviews$/.test(path)) {
+      return new NextResponse(null, { status: 405, headers: { Allow: 'GET', 'Cache-Control': 'private, no-store' } })
+    }
+    return NextResponse.next()
+  }
 
-  if (pathname === '/favicon.svg' || pathname === '/manifest.json' || pathname === '/favicon.ico') {
+  if (['/favicon.svg', '/manifest.json', '/favicon.ico'].includes(pathname)) {
     return NextResponse.next()
   }
 
   // Buyer and guest data are authorized by Core after the shell loads.
-  if (/^\/(?:agent-checkout\/quotes|orders|guest-orders)\/[^/]+\/?$/.test(pathname)) {
+  if ((mode === 'pilot' || store.hostname) && /^\/(?:agent-checkout\/quotes|orders|guest-orders)\/[^/]+\/?$/.test(pathname)) {
     return NextResponse.next()
+  }
+
+  if (mode !== 'pilot' && !canCollectStoreData(store) &&
+      !(store.hostname && isExistingOrderPage(pathname)) && !['/robots.txt', '/sitemap.xml'].includes(pathname) &&
+      !pathname.startsWith('/_next/')) {
+    // Serve the notice directly so there is no internal proxy request across the TLS boundary.
+    return new NextResponse(request.method === 'HEAD' ? null : storeUnavailableHtml(store), {
+      status: 403, headers: {
+        'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer',
+      },
+    })
   }
 
   // Публичные маршруты, которые не требуют аутентификации
@@ -84,10 +123,10 @@ export const config = {
   matcher: [
     /*
      * Match all request paths except for the ones starting with:
-     * - api (API routes)
      * - _next/static (static files)
      * - _next/image (image optimization files)
      */
     '/((?!api|_next/static|_next/image).*)',
+    '/api/:path*',
   ],
 }

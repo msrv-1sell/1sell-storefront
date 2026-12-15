@@ -101,8 +101,8 @@ function cacheKey(path: string, params: Record<string, string | undefined>) {
   return `${window.location.origin}${path}?${usp.toString()}`;
 }
 
-async function getJson<T>(path: string, params: Record<string, string | undefined>): Promise<T> {
-  const key = cacheKey(path, params);
+async function getJson<T>(path: string, params: Record<string, string | undefined>, fresh = false): Promise<T> {
+  const key = fresh ? null : cacheKey(path, params);
   const now = Date.now();
   const cached = key ? cache.get(key) : undefined;
   if (TTL_MS > 0 && cached && now - cached.ts < TTL_MS) {
@@ -117,7 +117,7 @@ async function getJson<T>(path: string, params: Record<string, string | undefine
   const headers: Record<string, string> = { accept: 'application/json', 'x-requested-with': 'storefront' }
   const s = getSession()
   if (s?.token) headers['authorization'] = `Bearer ${s.token}`
-  const res = await fetchWithHandling(url.toString(), { headers });
+  const res = await fetchWithHandling(url.toString(), { headers, ...(fresh && { cache: 'no-store' }) });
   if (!res.ok) {
     throw new Error(`Request failed ${res.status}`);
   }
@@ -349,8 +349,8 @@ export async function getProductOffers(productId: string): Promise<Offer[]> {
   return withRetry(fetchOffers, { maxRetries: 3 });
 }
 
-export async function getProductReviews(productId: string, cursor?: string): Promise<ReviewsResponse> {
-  const key = cacheKey(`/catalog/products/${productId}/reviews`, { cursor });
+export async function getProductReviews(productId: string, cursor?: string, fresh = false): Promise<ReviewsResponse> {
+  const key = fresh ? null : cacheKey(`/catalog/products/${productId}/reviews`, { cursor });
   const cached = key ? pdpCache.get(key) : undefined;
   
   // Проверяем кэш
@@ -364,7 +364,7 @@ export async function getProductReviews(productId: string, cursor?: string): Pro
       params.cursor = cursor;
     }
     
-    const data = await getJson<unknown>(`/catalog/products/${productId}/reviews`, params);
+    const data = await getJson<unknown>(`/catalog/products/${productId}/reviews`, params, fresh);
     
     const parsed = reviewsResponseSchema.safeParse(data);
     if (!parsed.success) {

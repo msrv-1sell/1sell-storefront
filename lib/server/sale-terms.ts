@@ -5,16 +5,19 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import type { StoreApi } from './store-api'
 import type { SaleTerms, SaleTermsState } from '../sale-terms'
+import { safePublicHttpsUrl } from './privacy-notice'
+import { canCollectStoreData, legalMode } from './store-legal'
+import { isKnownLegalDraft, linksToKnownLegalDraft } from '../legal-publication'
 
 const text = z.string().trim().min(1)
 const documentUrl = z.string().url().refine(value => {
   const url = new URL(value)
-  return url.protocol === 'https:' && !url.username && !url.password
+  return url.protocol === 'https:' && !url.username && !url.password && !linksToKnownLegalDraft(value)
 })
 const documents = z.object({ offer: documentUrl, payment: documentUrl, delivery: documentUrl, returns: documentUrl })
 const sellerDetails = z.object({ name: text, inn: text, registrationNumber: text, address: text, email: z.string().email() })
 const settings = z.object({
-  approvedBySeller: z.literal(true), version: text.max(100),
+  approvedBySeller: z.literal(true), version: text.max(100).refine(version => !isKnownLegalDraft(version)),
   seller: sellerDetails, documents,
 })
 
@@ -35,6 +38,15 @@ function approvedTerms(tenantId: string) {
 
 const unavailable: SaleTermsState = { required: true, terms: null }
 const inactive: SaleTermsState = { required: false, terms: null }
+const requiredTerms = z.object({
+  version: text.max(100),
+  seller: sellerDetails.extend({
+    name: text.max(200), address: text.max(512),
+    inn: text.regex(/^(?:[0-9]{10}|[0-9]{12})$/),
+    registrationNumber: text.regex(/^(?:[0-9]{13}|[0-9]{15})$/),
+  }),
+  documents: z.object({ offer: safePublicHttpsUrl, payment: safePublicHttpsUrl, delivery: safePublicHttpsUrl, returns: safePublicHttpsUrl }),
+})
 const coreTerms = z.object({
   tenant_id: z.string(),
   version: z.string().nullable(),
@@ -49,9 +61,10 @@ const coreTerms = z.object({
 })
 
 export async function storeSaleTerms(store: StoreApi | null): Promise<SaleTermsState> {
-  if (!store) return unavailable
+  if (!store || !canCollectStoreData(store)) return unavailable
   const { tenantId, hostname } = store
   if (!hostname && process.env.STORE_SALE_TERMS === undefined) return inactive
+  const legalRequired = legalMode() !== 'pilot'
 
   const approved = approvedTerms(tenantId)
   try {
@@ -59,17 +72,23 @@ export async function storeSaleTerms(store: StoreApi | null): Promise<SaleTermsS
     const url = new URL('meta/sale-terms', base.endsWith('/') ? base : base + '/')
     const headers: Record<string, string> = { accept: 'application/json' }
     if (!hostname) headers['x-tenant-id'] = tenantId
-    const response = await store.fetchCore(url.toString(), { headers, cache: 'no-store', redirect: 'error' })
+    const response = await store.fetchCore(url.toString(), {
+      headers, cache: 'no-store', redirect: 'error',
+      ...(legalRequired && { signal: AbortSignal.timeout(5000) }),
+    })
     if (!response.ok) return unavailable
     const current = coreTerms.parse(await response.json())
     if (current.tenant_id !== tenantId) return unavailable
+    if (current.version && isKnownLegalDraft(current.version)) return unavailable
     if (current.sale_settings) {
       if (!current.version || current.document_url !== current.sale_settings.documents.offer) return unavailable
-      return { required: true, terms: { tenantId, version: current.version, ...current.sale_settings } }
+      const terms = { tenantId, version: current.version, ...current.sale_settings }
+      return legalRequired && !requiredTerms.safeParse(terms).success ? unavailable : { required: true, terms }
     }
-    if (current.version === null && current.document_url === null && !approved) return inactive
+    if (current.version === null && current.document_url === null && !approved && !legalRequired) return inactive
     if (!approved || current.version !== approved.version ||
         current.document_url !== approved.documents.offer) return unavailable
+    if (legalRequired && !requiredTerms.safeParse(approved).success) return unavailable
     return { required: true, terms: approved }
   } catch {
     return unavailable
