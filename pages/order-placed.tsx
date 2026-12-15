@@ -1,6 +1,7 @@
 import type { GetServerSideProps } from 'next'
 import { useState } from 'react'
 import { setSession } from '../lib/session'
+import { loginWithOtp } from '../lib/otp'
 import { PrivacyPolicyLink, useStorePolicies } from '../components/SaleTerms'
 import type { StorePolicyProps } from '../lib/sale-terms'
 import { resolveStoreWithCore } from '../lib/server/store-domain'
@@ -35,10 +36,7 @@ export default function OrderPlaced({ id, email }: Props) {
     if (!mayCollect) return
     setErr(null); setMsg(null); setLoading(true)
     try {
-      const res = await fetch('/api/auth/otp/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ email: otpEmail, otp }) })
-      const j = await res.json().catch(()=>({}))
-      if (!res.ok) throw new Error(j?.error || 'Неверный код')
-      setSession({ email: otpEmail, token: j?.token })
+      setSession(await loginWithOtp(otpEmail, otp))
       setMsg('Вход выполнен')
     } catch (e: any) {
       setErr(String(e?.message || e))

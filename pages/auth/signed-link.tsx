@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
 import { setSession } from '../../lib/session'
+import { loginWithOtp } from '../../lib/otp'
+import { localReturnPath } from '../../lib/buyer-session'
 import { useStorePolicies } from '../../components/SaleTerms'
 
 export default function SignedLinkPage() {
@@ -19,17 +21,10 @@ export default function SignedLinkPage() {
         return;
       }
       try {
-        const res = await fetch('/api/auth/otp/verify', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ email, otp: token }),
-        })
-        const j = await res.json().catch(()=>({}))
-        if (!res.ok) throw new Error(j?.error || 'Не удалось подтвердить ссылку')
-        setSession({ email, token: j?.token })
+        setSession(await loginWithOtp(email, token))
         setMsg('Вход выполнен, перенаправляем...')
-        const next = typeof router.query.redirect === 'string' ? router.query.redirect : '/account'
-        await router.replace(next)
+        const next = typeof router.query.redirect === 'string' ? localReturnPath(router.query.redirect) : null
+        await router.replace(next ?? '/account')
       } catch (e: any) {
         setErr(String(e?.message || e))
       }

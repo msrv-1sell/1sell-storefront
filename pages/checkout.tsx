@@ -17,6 +17,7 @@ import { ApiResponseError, createOrder, Order, createPaymentIntent, confirmPayme
 import { useRouter } from "next/router";
 import { useCart } from "../lib/cart_context";
 import { getSession, setSession } from "../lib/session";
+import { loginWithOtp } from "../lib/otp";
 import Header from "../components/Header";
 import { useAddressConfig } from "../lib/hooks/useAddressConfig";
 import { AddressAutocompleteInput, AddressSuggestion } from "../components/AddressAutocompleteInput";
@@ -665,14 +666,7 @@ function CheckoutForm({ saleTerms, privacyNotice, saas, providers = emptyCheckou
     e.preventDefault();
     setAuthMsg(null); setError(null); setLoading(true);
     try {
-      const res = await fetch('/api/auth/otp/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ email, otp }) });
-      const j = await res.json().catch(()=>({}));
-      if (!res.ok) throw new Error(j?.error || 'Неверный код');
-      const sessionData = j?.session ?? j;
-      if (!sessionData?.token) {
-        throw new Error('Core API не вернул токен авторизации');
-      }
-      setSession({ email, token: sessionData.token });
+      setSession(await loginWithOtp(email, otp));
       setLoggedIn(true); setAuthMsg('Вход выполнен');
     } catch (err: any) { setError(String(err?.message || err)); }
     finally { setLoading(false); }

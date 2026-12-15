@@ -12,6 +12,7 @@ const shopA = 'http://127.0.0.1:3401'
 const shopB = 'http://localhost:3401'
 const tlsHostname = 'second.checkout-017.test'
 const privacy = { approvedBySeller: true, version: 'test-privacy-a', url: 'https://docs.example.test/store-a/privacy' }
+const secondPrivacy = { approvedBySeller: true, version: 'test-privacy-b', url: 'https://docs.example.test/store-b/privacy' }
 const aContact = 'https://docs.example.test/store-a/complaints'
 const bContact = 'https://docs.example.test/store-b/complaints'
 const privacyLabel = 'Политика обработки персональных данных'
@@ -20,7 +21,13 @@ const orderId = 'synthetic-order'
 const buyerToken = 'synthetic-buyer'
 const guestSession = 'a'.repeat(43)
 const existingCalls: string[] = []
+const sitemapCalls: [string, string, string | undefined][] = []
 let hasTerms = true
+let appearanceStatus = 200
+let appearanceData: unknown = { version: null, settings: null }
+let sitemapProductsStatus = 200
+let sitemapTenantOverride: 'appearance' | 'products' | undefined
+let otpLoginFixture = false
 let storefront: ChildProcess | undefined
 
 const core = createServer(async (req, res) => {
@@ -42,9 +49,34 @@ const core = createServer(async (req, res) => {
       },
     })
   }
-  if (path === '/api/v1/meta/auth-config') return json(200, { auth_mode: 'password', oauth_providers: [] })
+  if (path === '/api/v1/meta/auth-config') return json(200, { auth_mode: otpLoginFixture ? 'otp' : 'password', oauth_providers: [] })
+  if (otpLoginFixture && req.method === 'POST' && path === '/api/v1/auth/signup') return json(200, { status: 'ok' })
+  if (otpLoginFixture && req.method === 'POST' && path === '/api/v1/auth/login') {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const { email, otp_code } = JSON.parse(body)
+    if (email !== 'synthetic@example.test') return json(401, {})
+    if (otp_code === '1111') return json(200, { status: 'confirmed' })
+    if (otp_code === '2222') return json(200, { access_token: buyerToken, token_type: 'bearer' })
+    return json(401, {})
+  }
   if (path === '/api/v1/meta/address-config') return json(200, { enabled: false })
-  if (path === '/api/v1/meta/appearance') return json(200, { version: null, settings: null })
+  if (path === '/api/v1/meta/appearance' || path === '/api/v1/catalog/products') {
+    const resource = path.endsWith('/appearance') ? 'appearance' : 'products'
+    sitemapCalls.push([resource, tenant, req.headers['cache-control']])
+    res.setHeader('X-Tenant-Id', resource === sitemapTenantOverride ? 'foreign-tenant' : tenant)
+    if (resource === 'appearance') return json(appearanceStatus, appearanceData)
+    if (sitemapProductsStatus !== 200) return json(sitemapProductsStatus, {})
+    const id = tenant === 'shop-a' ? 'sample-a' : 'sample-b'
+    return json(200, [{ id, title: 'Учебный товар' }])
+  }
+  if (path === '/api/v1/account/addresses' || path === '/api/v1/account/addresses/1') {
+    if (req.headers['x-user-id'] || req.headers.authorization !== `Bearer ${buyerToken}`) return json(401, {})
+    if (req.method === 'DELETE') return res.writeHead(204).end()
+    if (req.method === 'POST') return json(201, { id: 1 })
+    if (req.method === 'GET') return json(200, [{ id: 1, title: 'Учебный адрес' }])
+    return json(200, { id: 1 })
+  }
   if (path === '/api/v1/checkout/providers') return json(200, { payment: null, shipping: [] })
   if (path === '/api/v1/cart') return json(200, { id: 'synthetic-cart', items: [{ offer_id: 'sample-offer', qty: 1, price: 250 }] })
   if (path === '/api/v1/catalog/products/sample') return json(200, { id: 'sample', title: 'Учебный товар' })
@@ -134,6 +166,11 @@ test.afterAll(async () => {
 
 test.beforeEach(async ({ context }) => {
   hasTerms = true
+  appearanceStatus = 200
+  appearanceData = { version: null, settings: null }
+  sitemapProductsStatus = 200
+  sitemapTenantOverride = undefined
+  otpLoginFixture = false
   await context.route('**/*', route =>
     [shopA, shopB].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort(),
   )
@@ -331,9 +368,120 @@ test('снятие политики закрывает прямую отправ
   expect(existingCalls.slice(count).some(call => /auth\/(?:login|register)|POST .*orders|assistant|\/reviews/.test(call))).toBe(false)
 })
 
+test('карта сайта в required проверяет свой допуск до каталога и исключает публичный кэш', async ({ request }) => {
+  await stopStorefront()
+  await startStorefront({ 'shop-a': privacy })
+
+  const check = async (base: string, status: number, product?: string) => {
+    const response = await request.get(base + '/sitemap.xml', { headers: { 'x-tenant-id': 'shop-a' } })
+    expect(response.status()).toBe(status)
+    expect(response.headers()['cache-control']).toBe('private, no-store')
+    if (product) {
+      expect(response.headers().vary).toContain('Host')
+      expect(response.headers()['content-type']).toContain('application/xml')
+      const body = await response.text()
+      expect(body).toContain(`https://${new URL(base).hostname}/product/${product}`)
+      expect(body).not.toContain(product === 'sample-a' ? 'sample-b' : 'sample-a')
+    } else {
+      expect(await response.text()).toBe('')
+    }
+  }
+
+  const initial = sitemapCalls.length
+  await check(shopB, 403)
+  expect(sitemapCalls.slice(initial)).toEqual([])
+
+  await check(shopA, 200, 'sample-a')
+  const fresh = 'no-cache, no-store'
+  expect(sitemapCalls.slice(initial)).toEqual([['appearance', 'shop-a', fresh], ['products', 'shop-a', fresh]])
+
+  const blocked = sitemapCalls.length
+  for (const [upstream, status] of [[403, 403], [404, 404], [503, 503]] as const) {
+    appearanceStatus = upstream
+    await check(shopA, status)
+  }
+  appearanceStatus = 200
+  appearanceData = { unexpected: true }
+  await check(shopA, 503)
+  appearanceData = { version: null, settings: null }
+  sitemapTenantOverride = 'appearance'
+  await check(shopA, 503)
+  expect(sitemapCalls.slice(blocked)).toEqual(Array.from({ length: 5 }, () => ['appearance', 'shop-a', fresh]))
+
+  sitemapTenantOverride = 'products'
+  await check(shopA, 503)
+  sitemapTenantOverride = undefined
+  sitemapProductsStatus = 403
+  await check(shopA, 403)
+  sitemapProductsStatus = 200
+  await check(shopA, 200, 'sample-a')
+
+  await stopStorefront()
+  await startStorefront({ 'shop-b': secondPrivacy })
+  const swapped = sitemapCalls.length
+  await check(shopA, 403)
+  expect(sitemapCalls.slice(swapped)).toEqual([])
+  await check(shopB, 200, 'sample-b')
+  expect(sitemapCalls.slice(swapped)).toEqual([['appearance', 'shop-b', fresh], ['products', 'shop-b', fresh]])
+
+  const unknown = await request.get(shopA + '/sitemap.xml', { headers: { host: 'unknown.checkout-017.test' } })
+  expect(unknown.status()).toBe(404)
+  expect(unknown.headers()['cache-control']).toBe('private, no-store')
+  expect(sitemapCalls.slice(swapped)).toHaveLength(2)
+})
+
+test('адресная книга требует действующую сессию даже в допущенном магазине', async ({ request }) => {
+  await stopStorefront()
+  await startStorefront({ 'shop-a': privacy })
+  const path = '/api/account/addresses'
+  const buyer = { authorization: `Bearer ${buyerToken}` }
+  for (const [method, status] of [['GET', 200], ['POST', 201], ['PATCH', 200], ['DELETE', 204]] as const) {
+    const url = path + (method === 'PATCH' || method === 'DELETE' ? '/1' : '')
+    const initial = existingCalls.length
+    expect((await request.fetch(shopA + url, { method, headers: { 'x-user-id': '1' } })).status()).toBe(401)
+    expect(existingCalls.slice(initial)).toEqual([])
+    expect((await request.fetch(shopA + url, { method, headers: { authorization: 'Bearer expired-fixture' } })).status()).toBe(401)
+    expect((await request.fetch(shopA + url, { method, headers: { ...buyer, 'x-user-id': '999' } })).status()).toBe(status)
+    const count = existingCalls.length
+    expect((await request.fetch(shopB + url, { method, headers: buyer })).status()).toBe(403)
+    expect(existingCalls.slice(count)).toEqual([])
+  }
+})
+
+test('форма OTP открывает адресную книгу только после выдачи Core-сессии', async ({ page }) => {
+  await stopStorefront()
+  await startStorefront({ 'shop-a': privacy })
+  otpLoginFixture = true
+  const calls = existingCalls.length
+  await page.goto(shopA + '/account')
+  await page.locator('input[type=email]').fill('synthetic@example.test')
+  await page.getByRole('button', { name: 'Отправить код' }).click()
+  const code = page.getByPlaceholder('0000')
+  const confirm = page.getByRole('button', { name: 'Подтвердить', exact: true })
+  await code.fill('1111')
+  await confirm.click()
+  await expect(page.getByText('Не удалось войти по коду')).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('sf_session_v1'))).toBeNull()
+  expect(existingCalls.slice(calls).filter(call => call.includes('/auth/') || call.includes('/account/addresses')))
+    .toEqual(['POST /api/v1/auth/signup', 'POST /api/v1/auth/login'])
+
+  await code.fill('2222')
+  const booked = page.waitForResponse(response => response.url() === shopA + '/api/account/addresses')
+  await confirm.click()
+  expect((await booked).status()).toBe(200)
+  await page.getByRole('button', { name: 'Адреса', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Адреса доставки' })).toBeVisible()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('sf_session_v1') ?? '{}').token)).toBe(buyerToken)
+  expect(existingCalls.slice(calls).filter(call => call === 'POST /api/v1/auth/login')).toHaveLength(2)
+})
+
 test('SaaS-пилот сохраняет вход и checkout, закрывая форму старых платёжных методов', async ({ page, request }) => {
   await stopStorefront()
   await startStorefront({}, 'pilot')
+  const sitemap = await request.get(shopA + '/sitemap.xml')
+  expect(sitemap.status()).toBe(200)
+  expect(sitemap.headers()['cache-control']).toBe('public, max-age=600, s-maxage=1800')
+  expect(await sitemap.text()).toContain('/product/sample-a')
   await page.goto(shopA + '/checkout')
   await expect(page.locator('#checkout-email')).toBeVisible()
   const calls: string[] = []

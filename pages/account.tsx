@@ -353,7 +353,7 @@ export default function AccountPage({ legacyPaymentMethods = true }: AccountProp
   }, [tab]);
 
   useEffect(() => {
-    if (!session || !mayCollect) {
+    if (!session?.token || !mayCollect) {
       setAddresses([]);
       setMethods([]);
       return;
@@ -405,7 +405,7 @@ export default function AccountPage({ legacyPaymentMethods = true }: AccountProp
         {session.token && mayCollect && legal?.checkoutAllowed !== false && <AgentGrant key={session.token} token={session.token} />}
       <nav style={{ display: 'flex', gap: 8, marginTop: 12 }}>
         <button onClick={() => setTab('orders')} aria-pressed={tab==='orders'}>Заказы</button>
-        {mayCollect && <button onClick={() => setTab('addresses')} aria-pressed={tab==='addresses'}>Адреса</button>}
+        {session.token && mayCollect && <button onClick={() => setTab('addresses')} aria-pressed={tab==='addresses'}>Адреса</button>}
         {mayManageLegacyPaymentMethods && <button onClick={() => setTab('methods')} aria-pressed={tab==='methods'}>Платёжные методы</button>}
       </nav>
 
@@ -428,7 +428,7 @@ export default function AccountPage({ legacyPaymentMethods = true }: AccountProp
         </div>
       )}
 
-      {mayCollect && tab === 'addresses' && (
+      {session.token && mayCollect && tab === 'addresses' && (
         <section style={{ marginTop: 24, display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <h2 style={{ margin: 0 }}>Адреса доставки</h2>

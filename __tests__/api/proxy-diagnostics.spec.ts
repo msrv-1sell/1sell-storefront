@@ -36,7 +36,7 @@ afterEach(() => {
 
 function request(method: RequestMethod, query: Record<string, string> = { id: marker, q: marker }) {
   return createMocks<NextApiRequest, NextApiResponse>({
-    method, query, headers: { host: 'one.example.test' }, body: { value: marker },
+    method, query, headers: { host: 'one.example.test', authorization: 'Bearer fixture-buyer' }, body: { value: marker },
   })
 }
 

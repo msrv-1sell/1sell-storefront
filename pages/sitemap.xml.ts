@@ -2,21 +2,32 @@ import type { GetServerSideProps } from "next";
 import { listCatalogProducts, productSchema, type Product } from "../lib/api";
 import { createStoreApi } from "../lib/server/store-api";
 import { resolveStoreWithCore } from "../lib/server/store-domain";
+import { canCollectStoreData, legalMode } from "../lib/server/store-legal";
+import { publicAppearanceSchema } from "../lib/store-appearance";
 
 export default function SitemapXml() {
   return null;
 }
 
 export const getServerSideProps: GetServerSideProps = async ({ req, res }) => {
-  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host);
-  if (!store) return { notFound: true };
-  const api = createStoreApi(store);
-  if (!api) {
-    res.setHeader("Cache-Control", "no-store");
-    res.statusCode = 503;
+  const enforced = legalMode() !== "pilot";
+  if (enforced) res.setHeader("Cache-Control", "private, no-store");
+
+  const empty = (status: number) => {
+    res.setHeader("Cache-Control", enforced ? "private, no-store" : "no-store");
+    res.statusCode = status;
     res.end();
     return { props: {} };
-  }
+  };
+
+  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host);
+  if (!store) return { notFound: true };
+  if (store.hostname) res.setHeader("Vary", "Host");
+  if (enforced && !canCollectStoreData(store)) return empty(403);
+
+  const api = createStoreApi(store);
+  if (!api) return empty(503);
+
   try {
     const site = store.hostname
       ? `https://${store.hostname}`
@@ -24,11 +35,26 @@ export const getServerSideProps: GetServerSideProps = async ({ req, res }) => {
     let prods: Product[];
     if (store.hostname) {
       const base = api.coreBase("");
-      const url = new URL("catalog/products?page=1&pageSize=100", base.endsWith("/") ? base : `${base}/`);
-      const response = await api.fetchCore(url.toString(), { headers: { accept: "application/json" } });
-      if (!response.ok) throw new Error(`Core catalog returned ${response.status}`);
+      const directory = base.endsWith("/") ? base : `${base}/`;
+      const fetchStore = (path: string) => api.fetchCore(new URL(path, directory).toString(), {
+        headers: { accept: "application/json", ...(enforced && { "cache-control": "no-cache, no-store" }) },
+        ...(enforced && { cache: "no-store", signal: AbortSignal.timeout(3500) }),
+      });
+
+      if (enforced) {
+        // Core checks its store policy and active restrictions before serving appearance.
+        const admission = await fetchStore("meta/appearance");
+        if (admission.status === 403 || admission.status === 404) return empty(admission.status);
+        if (!admission.ok || admission.headers.get("x-tenant-id") !== store.tenantId ||
+            !publicAppearanceSchema.safeParse(await admission.json()).success) return empty(503);
+      }
+
+      const response = await fetchStore("catalog/products?page=1&pageSize=100");
+      if (enforced && (response.status === 403 || response.status === 404)) return empty(response.status);
+      if (!response.ok || (enforced && response.headers.get("x-tenant-id") !== store.tenantId)) {
+        return empty(enforced ? 503 : 500);
+      }
       prods = productSchema.array().parse(await response.json());
-      res.setHeader("Vary", "Host");
     } else {
       prods = await listCatalogProducts({ page: 1, pageSize: 100 });
     }
@@ -50,14 +76,11 @@ ${urls
 </urlset>`;
     
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=600, s-maxage=1800");
-    res.write(body);
-    res.end();
-  } catch (error) {
-    console.error("Error generating sitemap:", error);
-    res.setHeader("Cache-Control", "no-store");
-    res.statusCode = 500;
-    res.end();
+    if (!enforced) res.setHeader("Cache-Control", "public, max-age=600, s-maxage=1800");
+    res.end(body);
+  } catch {
+    console.error("sitemap.upstream_failed");
+    return empty(enforced ? 503 : 500);
   }
 
   return {

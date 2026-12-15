@@ -1,24 +1,11 @@
 import { sendProxyResponse } from '../../../../lib/server/proxy-response'
 import { withStore, type StoreApi } from '../../../../lib/server/store-api'
+import { buyerBearer } from '../../../../lib/server/buyer-proxy'
 import type { NextApiRequest, NextApiResponse } from 'next'
 
 const resolveCoreUrl = (store: StoreApi, path: string) => {
   const base = store.coreBase('http://localhost:8080/api/v1').replace(/\/$/, '')
   return `${base}${path.startsWith('/') ? path : `/${path}`}`
-}
-
-const buildHeaders = (req: NextApiRequest): Headers => {
-  const headers = new Headers({
-    accept: 'application/json',
-    'user-agent': '1sell-storefront/1.0',
-  })
-
-  const authHeader = req.headers.authorization
-  if (authHeader) {
-    headers.set('authorization', Array.isArray(authHeader) ? authHeader[0] : authHeader)
-  }
-
-  return headers
 }
 
 const mergeHeaders = (base: Headers, extra?: HeadersInit): Headers => {
@@ -39,8 +26,11 @@ const forward = async (
   path: string,
   init: RequestInit = {}
 ) => {
+  const authorization = buyerBearer(req)
+  if (!authorization) return res.status(401).json({ error: 'authentication_required' })
+
   try {
-    const headers = mergeHeaders(buildHeaders(req), init.headers)
+    const headers = mergeHeaders(new Headers({ accept: 'application/json', authorization, 'user-agent': '1sell-storefront/1.0' }), init.headers)
     const response = await store.fetchCore(resolveCoreUrl(store, path), {
       ...init,
       headers,

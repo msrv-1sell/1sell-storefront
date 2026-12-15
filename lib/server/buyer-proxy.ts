@@ -2,6 +2,13 @@ import { sendProxyResponse } from './proxy-response'
 import type { StoreApi } from './store-api'
 import type { NextApiRequest, NextApiResponse } from 'next'
 
+export function buyerBearer(req: NextApiRequest) {
+  const values = req.headersDistinct?.authorization ?? [req.headers.authorization]
+  if (values.length !== 1 || typeof values[0] !== 'string') return undefined
+  const credential = /^Bearer ([^\s,]{1,512})$/i.exec(values[0])?.[1]
+  return credential && `Bearer ${credential}`
+}
+
 export function buyerCoreRequest(
   req: NextApiRequest, store: StoreApi, path: string, method: 'GET' | 'POST',
   query?: URLSearchParams, requestBody?: unknown,

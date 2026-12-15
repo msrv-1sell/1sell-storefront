@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { useToast } from '../lib/toast'
 import { setSession, Session } from '../lib/session'
+import { loginWithOtp } from '../lib/otp'
 import { useAuthConfig } from '../lib/hooks/useAuthConfig'
 import { updateOAuthConfig } from '../lib/oauth_utils'
 import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms'
@@ -115,30 +116,13 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
 
     setLoading(true)
     try {
-      const response = await fetch('/api/auth/otp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, otp })
-      })
-
-      const data = await response.json()
-
-      if (response.ok) {
-        // Поддерживаем разные форматы ответа:
-        // 1. data.session.token (стандартный формат)
-        // 2. data.token (альтернативный формат)
-        // 3. Создаем токен на основе email если его нет
-        const token = data.session?.token || data.token || `otp_${email}_${Date.now()}`
-        const session: Session = { email, token }
-        setSession(session)
-        onLogin(session)
-        show({ type: 'success', text: 'Вход выполнен успешно' })
-        onClose?.()
-      } else {
-        show({ type: 'error', text: data.error || 'Неверный код' })
-      }
+      const session = await loginWithOtp(email, otp)
+      setSession(session)
+      onLogin(session)
+      show({ type: 'success', text: 'Вход выполнен успешно' })
+      onClose?.()
     } catch (error) {
-      show({ type: 'error', text: 'Ошибка сети' })
+      show({ type: 'error', text: error instanceof Error ? error.message : 'Не удалось войти по коду' })
     } finally {
       setLoading(false)
     }
