@@ -57,7 +57,7 @@ export function PrivacyPolicyLink({ notice }: { notice: PrivacyNotice }) {
   )
 }
 
-export function SellerTerms({ terms }: { terms: SaleTerms }) {
+export function SellerTerms({ terms, current = false }: { terms: SaleTerms; current?: boolean }) {
   const { seller, documents, version } = terms
   return (
     <section>
@@ -69,7 +69,7 @@ export function SellerTerms({ terms }: { terms: SaleTerms }) {
           <li key={key}><a href={documents[key]} target="_blank" rel="noopener noreferrer">{documentLabels[key]}</a></li>
         ))}
       </ul>
-      <p>Версия условий {version}</p>
+      <p>{current ? 'Текущая версия условий' : 'Версия условий'} {version}</p>
     </section>
   )
 }

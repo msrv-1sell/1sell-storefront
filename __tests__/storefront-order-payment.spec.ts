@@ -1,6 +1,8 @@
 import fetchFromNode from 'cross-fetch'
 import { createMocks } from 'node-mocks-http'
 import orders from '../pages/api/orders'
+import orderDetail from '../pages/api/orders/[id]'
+import accountOrders from '../pages/api/account/orders'
 import payment from '../pages/api/orders/[id]/checkout/payment'
 import prepare from '../pages/api/orders/[id]/checkout/session'
 
@@ -95,4 +97,80 @@ test('stores a Core-issued guest session and preserves buyer authorization for o
   const sent = new Headers(upstream.mock.calls.slice(-1)[0]?.[1]?.headers)
   expect(sent.get('authorization')).toBe('Bearer buyer-token')
   expect(sent.has(sessionHeader)).toBe(false)
+})
+
+const versionHeader = 'X-Sale-Terms-Version'
+const encodedVersion = encodeURIComponent('Редакция А + № 1')
+const detailHeaders = {
+  [versionHeader]: encodedVersion,
+  'X-Internal-Trace': 'synthetic-internal',
+  'Set-Cookie': 'internal=synthetic',
+  'Cache-Control': 'public, max-age=60',
+}
+
+test.each([false, true])('forwards only the acceptance metadata on a successful order detail read (guest: %p)', async guest => {
+  upstream.mockResolvedValueOnce(Response.json({ id }, { headers: detailHeaders }))
+  const { req, res } = createMocks({
+    query: { id, ...(guest && { token: 'synthetic-magic-link' }) },
+    headers: { host, authorization: 'Bearer buyer-token', [sessionHeader]: 'spoofed' },
+  })
+  await orderDetail(req, res)
+
+  expect(res.statusCode).toBe(200)
+  expect(res._getJSONData()).toEqual({ id })
+  expect(res.getHeader(versionHeader)).toBe(encodedVersion)
+  expect(res.getHeader('Cache-Control')).toBe('private, no-store')
+  expect(res.getHeader('X-Internal-Trace')).toBeUndefined()
+  expect(res.getHeader('Set-Cookie')).toBeUndefined()
+  const [url, init] = upstream.mock.calls[0]!
+  const upstreamUrl = new URL(String(url))
+  expect(upstreamUrl.pathname).toBe(`/api/v1/${guest ? 'guest-orders' : 'orders'}/${id}`)
+  expect(upstreamUrl.searchParams.get('token')).toBe(guest ? 'synthetic-magic-link' : null)
+  expect(new Headers(init?.headers).get('authorization')).toBe(guest ? null : 'Bearer buyer-token')
+  expect(new Headers(init?.headers).has(sessionHeader)).toBe(false)
+})
+
+test.each([401, 403, 404, 503])('omits the acceptance header on order detail failure %i', async status => {
+  upstream.mockResolvedValueOnce(Response.json({ error: 'order_unavailable' }, { status, headers: detailHeaders }))
+  const { req, res } = createMocks({ query: { id }, headers: { host, authorization: 'Bearer buyer-token' } })
+  await orderDetail(req, res)
+  expect(res.statusCode).toBe(status)
+  expect(res.getHeader(versionHeader)).toBeUndefined()
+  expect(res.getHeader('Cache-Control')).toBe('private, no-store')
+})
+
+test('omits the header for old orders, unauthenticated responses, lists and broken connections', async () => {
+  upstream.mockResolvedValueOnce(Response.json({ id }))
+    .mockResolvedValueOnce(Response.json({ id }, { headers: detailHeaders }))
+    .mockResolvedValueOnce(Response.json([{ id }], { headers: detailHeaders }))
+    .mockRejectedValueOnce(new Error('synthetic transport failure'))
+  for (const [handler, authorization, status] of [
+    [orderDetail, 'Bearer buyer-token', 200],
+    [orderDetail, undefined, 200],
+    [accountOrders, 'Bearer buyer-token', 200],
+    [orderDetail, 'Bearer buyer-token', 502],
+  ] as const) {
+    const { req, res } = createMocks({ query: { id }, headers: { host, authorization } })
+    await handler(req, res)
+    expect(res.statusCode).toBe(status)
+    expect(res.getHeader(versionHeader)).toBeUndefined()
+    expect(res.getHeader('Cache-Control')).toBe('private, no-store')
+  }
+})
+
+test('checkout payment forwards acceptance on a successful guest GET and drops it on POST or refusal', async () => {
+  const provision = createMocks({ method: 'POST', query: { id }, headers })
+  await prepare(provision.req, provision.res)
+  const [name, session] = String(provision.res.getHeader('Set-Cookie')).split(';')[0].split('=')
+  for (const [method, status] of [['GET', 200], ['POST', 200], ['GET', 401]] as const) {
+    upstream.mockResolvedValueOnce(Response.json({ order_id: id }, { status, headers: detailHeaders }))
+    const { req, res } = createMocks({ method, query: { id }, headers })
+    req.cookies = { [name]: session }
+    await payment(req, res)
+    expect(res.statusCode).toBe(status)
+    expect(res.getHeader(versionHeader)).toBe(method === 'GET' && status === 200 ? encodedVersion : undefined)
+    expect(res.getHeader('Cache-Control')).toBe('private, no-store')
+    expect(res.getHeader('Set-Cookie')).toBeUndefined()
+    expect(res.getHeader('X-Internal-Trace')).toBeUndefined()
+  }
 })

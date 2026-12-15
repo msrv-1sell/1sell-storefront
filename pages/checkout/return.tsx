@@ -3,6 +3,7 @@ import { storeCheckoutProviders } from '../../lib/server/checkout-providers'
 import { createStoreApi } from '../../lib/server/store-api'
 import { resolveStoreWithCore } from '../../lib/server/store-domain'
 import OrderPayment from '../../components/OrderPayment'
+import { readStoredSaleTermsReceipt, type SaleTermsReceipt } from '../../lib/sale-terms'
 import { useEffect, useState } from 'react'
 import Header from '../../components/Header'
 import { validOrderId } from '../../lib/server/guest-order-session'
@@ -23,27 +24,17 @@ export default function CheckoutReturn({ orderId, testPayment }: Props) {
 }
 
 function StorefrontOrderStatus({ id, testPayment }: { id: string | null; testPayment?: boolean }) {
-  const [receipt, setReceipt] = useState<{ seller: string; version: string }>()
+  const [receipt, setReceipt] = useState<SaleTermsReceipt>()
   useEffect(() => {
-    if (!id) return
-    try {
-      const saved = sessionStorage.getItem(`sale-terms:order:${id}`)
-      if (saved) setReceipt(JSON.parse(saved))
-    } catch {
-      // Payment is available independently of the locally displayed acceptance.
-    }
+    if (id) setReceipt(readStoredSaleTermsReceipt(id))
   }, [id])
   return (
     <>
       <Header />
       <main style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
         <h1>Статус заказа</h1>
-        {receipt && <section>
-          <p>Продавец {receipt.seller}</p>
-          <p>Принята версия условий {receipt.version}</p>
-        </section>}
         {testPayment && <p>В магазине включена тестовая оплата через ЮKassa.</p>}
-        {id ? <OrderPayment orderId={id} /> : <p>Укажите номер заказа.</p>}
+        {id ? <OrderPayment orderId={id} showSaleTermsVersion saleTermsReceipt={receipt} /> : <p>Укажите номер заказа.</p>}
       </main>
     </>
   )

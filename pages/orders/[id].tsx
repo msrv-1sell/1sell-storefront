@@ -5,10 +5,21 @@ import OrderPayment, { isPaidOrRefunded } from '../../components/OrderPayment'
 import RefundSummary, { type RefundAmounts } from '../../components/RefundSummary'
 import { buyerFetch, buyerLoginHref, useBuyerToken } from '../../lib/buyer-session'
 import { useCart } from '../../lib/cart_context'
+import { readAcceptedSaleTermsVersion } from '../../lib/sale-terms'
 import { validOrderId } from '../../lib/server/guest-order-session'
 import { resolveStoreWithCore } from '../../lib/server/store-domain'
 
-type Order = { id: string; status?: string; total?: number | null; currency?: string | null; payment_status?: string | null; payment_url?: string | null; refund_summary?: RefundAmounts | null; items?: Array<{ sku?: string; offer_id?: string; qty?: number; price?: number }> }
+type Order = {
+  id: string
+  status?: string
+  total?: number | null
+  currency?: string | null
+  payment_status?: string | null
+  payment_url?: string | null
+  refund_summary?: RefundAmounts | null
+  items?: Array<{ sku?: string; offer_id?: string; qty?: number; price?: number }>
+  saleTermsVersion?: string
+}
 
 type Props = { id: string; saas?: boolean }
 
@@ -16,7 +27,7 @@ async function readOrder(response: Response, orderId: string): Promise<Order> {
   const data = await response.json()
   const id = data?.id ?? data?.order_id
   if (id !== orderId) throw new Error('Unexpected order ID')
-  return { ...data, id }
+  return { ...data, id, saleTermsVersion: readAcceptedSaleTermsVersion(response.headers) }
 }
 
 function OrderDetails({ order, token, saas }: { order: Order; token: string | null; saas: boolean }) {
@@ -50,6 +61,9 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
       }
 
       if (!cancelResponse.ok) {
+        if ([401, 403, 404].includes(cancelResponse.status)) {
+          setCurrentOrder({ ...baseOrder, saleTermsVersion: undefined })
+        }
         const message = cancelPayload?.message || cancelPayload?.error || 'Не удалось отменить заказ.'
         throw new Error(String(message))
       }
@@ -69,6 +83,7 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
         ...(cancelPayload && typeof cancelPayload === 'object' && cancelPayload),
         id: baseOrder.id,
         refund_summary: undefined,
+        saleTermsVersion: undefined,
       })
       setCancelMessage('Заказ отменён.')
     } catch (err: any) {
@@ -90,6 +105,8 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
     <div style={{ maxWidth: 900, margin: '0 auto', padding: 16 }}>
       <h1>Заказ #{currentOrder.id}</h1>
       <div style={{ marginBottom: 12, color: '#555' }}>Статус: {currentOrder.status || '—'}; Сумма: {currentOrder.total ?? '—'} {currentOrder.currency}</div>
+      {currentOrder.saleTermsVersion &&
+        <p style={{ overflowWrap: 'anywhere' }}>Принята версия условий {currentOrder.saleTermsVersion}</p>}
       {saas && token
         ? <OrderPayment
           key={currentOrder.status}

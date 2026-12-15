@@ -7,6 +7,11 @@ const buyerToken = 'test-order-owner'
 const buyerProviderUrl = 'https://payment.example.test/buyer-order'
 const agentOrderId = 'agent-web-order'
 const agentQuoteId = 'agent-quote'
+const editionA = 'Редакция А + № 1'
+const editionB = 'Редакция Б'
+const historicalOrders = { 'history-a': editionA, 'history-b': editionB, 'history-legacy': undefined }
+const historyBuyer = 'synthetic-history-buyer'
+const historyGuest = 'synthetic-history-guest'
 const partialRefund = { currency: 'RUB', refunded_amount: '250.25', pending_amount: '100.10' }
 const confirmedRefund = { currency: 'RUB', refunded_amount: '350.35', pending_amount: '0.00' }
 const fullRefund = { currency: 'RUB', refunded_amount: '1000.00', pending_amount: '0.00' }
@@ -15,9 +20,15 @@ let saved: { id: string; key: string; session: string } | undefined
 let guestPaymentPosts = 0
 let paid = false
 let guestRefund: typeof partialRefund | null = null
+let guestEdition: string | null = null
+let deniedGuestPayment = false
 let creationRequests = 0
 let buyerPaymentPosts = 0
 let buyerPaid = false
+let publishedEdition: string | null = null
+let failedDetail = false
+let historyCancelled = false
+let onHistoryRead: ((id: string) => Promise<void>) | undefined
 
 test.beforeAll(async () => {
   core = createServer(async (req, res) => {
@@ -27,12 +38,52 @@ test.beforeAll(async () => {
     }
     if (req.headers.host !== '127.0.0.1') return json(404, {})
     if (req.url === '/api/v1/meta/sale-terms') {
+      if (publishedEdition) {
+        const document = (name: string) => `https://docs.example.test/${encodeURIComponent(publishedEdition!)}/${name}`
+        return json(200, {
+          tenant_id: 'test-shop', version: publishedEdition, document_url: document('offer'),
+          sale_settings: {
+            seller: { name: `Магазин ${publishedEdition}`, inn: '0000000000', registrationNumber: '0000000000000',
+              address: 'Учебный адрес', email: 'seller@example.test' },
+            documents: { offer: document('offer'), payment: document('payment'), delivery: document('delivery'), returns: document('returns') },
+            shipping: { pickup: 'Учебный самовывоз', delivery: { fee: '0.00', description: null } },
+          },
+        })
+      }
       return json(200, { tenant_id: 'test-shop', version: null, document_url: null })
     }
+    if (req.url === '/api/v1/meta/auth-config') return json(200, { auth_mode: 'password', oauth_providers: [] })
+    if (req.url === '/api/v1/auth/login' && req.method === 'POST') return json(200, { access_token: historyBuyer })
     if (req.url === '/api/v1/meta/address-config') return json(200, { enabled: false })
     if (req.url === '/api/v1/cart') {
       const items = req.method === 'GET' ? [{ offer_id: 'offer', qty: 1, title: 'Тестовый товар', price: 10 }] : []
       return json(200, { id: 'cart', items, total: items.length * 10 })
+    }
+
+    const url = new URL(req.url ?? '/', 'http://core.test')
+    const historyPath = /^\/api\/v1\/(orders|guest-orders)\/(history-a|history-b|history-legacy)(\/cancel)?$/.exec(url.pathname)
+    if (historyPath) {
+      const [, resource, id, cancel] = historyPath
+      const guest = resource === 'guest-orders'
+      const authorized = guest ? url.searchParams.get('token') === historyGuest
+        : req.headers.authorization === `Bearer ${historyBuyer}`
+      const version = historicalOrders[id as keyof typeof historicalOrders]
+      if (req.method === 'GET') await onHistoryRead?.(id)
+      if (!authorized || failedDetail && !cancel) {
+        res.setHeader('X-Sale-Terms-Version', encodeURIComponent(editionB))
+        return json(authorized ? 503 : 401, {})
+      }
+      if (cancel && req.method === 'POST' && !guest) {
+        historyCancelled = true
+        return json(200, { id, status: 'cancelled', saleTermsVersion: editionB })
+      }
+      if (req.method !== 'GET' || cancel) return json(405, {})
+      if (version) res.setHeader('X-Sale-Terms-Version', encodeURIComponent(version))
+      return json(200, {
+        ...(guest ? { order_id: id } : { id }),
+        status: historyCancelled ? 'cancelled' : 'new',
+        saleTermsVersion: 'Недостоверное значение из тела',
+      })
     }
 
     const quotePath = `/api/v1/agent-checkout/quotes/${agentQuoteId}`
@@ -57,6 +108,7 @@ test.beforeAll(async () => {
     if (req.url === buyerOrderPath || req.url === `${buyerOrderPath}/checkout/payment`) {
       if (req.headers.authorization !== `Bearer ${buyerToken}`) return json(401, {})
       if (req.url === buyerOrderPath) {
+        res.setHeader('X-Sale-Terms-Version', encodeURIComponent(editionB))
         return json(200, {
           id: buyerOrderId, status: 'new', items: [], refund_summary: buyerPaid ? partialRefund : null,
         })
@@ -65,6 +117,7 @@ test.beforeAll(async () => {
         for await (const chunk of req) if (chunk.length) return json(400, {})
         buyerPaymentPosts += 1
       }
+      if (req.method === 'GET') res.setHeader('X-Sale-Terms-Version', encodeURIComponent(editionB))
       return json(200, {
         order_id: buyerOrderId, amount: '1000.00', currency: 'RUB',
         payment_status: buyerPaid ? 'succeeded' : buyerPaymentPosts ? 'requires_action' : 'not_started',
@@ -78,11 +131,12 @@ test.beforeAll(async () => {
     if (req.url === '/api/v1/orders' && req.method === 'POST') {
       let body = ''
       for await (const chunk of req) body += chunk
-      const { id } = JSON.parse(body)
+      const { id, sale_terms_acceptance } = JSON.parse(body)
       const key = req.headers['idempotency-key']
       if (typeof session !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(session) || typeof key !== 'string') {
         return json(400, {})
       }
+      if (sale_terms_acceptance?.version !== editionA) return json(409, {})
       creationRequests += 1
       if (!saved) {
         saved = { id, key, session }
@@ -90,16 +144,23 @@ test.beforeAll(async () => {
         return
       }
       if (id !== saved.id || key !== saved.key || session !== saved.session) return json(409, {})
+      guestEdition = editionA
       res.setHeader('X-Guest-Order-Session', session)
+      res.setHeader('X-Sale-Terms-Version', encodeURIComponent(editionA))
       return json(201, { id, status: 'new', total: 1000 })
     }
 
     if (saved && req.url === `/api/v1/orders/${saved.id}/checkout/payment`) {
       if (session !== saved.session || req.headers.authorization) return json(401, {})
+      if (deniedGuestPayment) {
+        res.setHeader('X-Sale-Terms-Version', encodeURIComponent(editionB))
+        return json(401, {})
+      }
       if (req.method === 'POST') {
         for await (const chunk of req) if (chunk.length) return json(400, {})
         guestPaymentPosts += 1
       }
+      if (req.method === 'GET' && guestEdition) res.setHeader('X-Sale-Terms-Version', encodeURIComponent(guestEdition))
       return json(200, {
         order_id: saved.id, payment_id: guestPaymentPosts ? 'test-payment' : null,
         amount: '1000.00', currency: 'RUB',
@@ -123,12 +184,18 @@ test.afterAll(async () => {
 })
 
 test.beforeEach(async ({ context, baseURL }) => {
+  publishedEdition = null
+  failedDetail = false
+  historyCancelled = false
+  onHistoryRead = undefined
+  deniedGuestPayment = false
   await context.route('**/*', route =>
     new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort(),
   )
 })
 
 test('guest retries order creation and reconciles payment after returning from the provider', async ({ page }) => {
+  publishedEdition = editionA
   await page.context().route(providerUrl, route => {
     paid = true
     guestRefund = partialRefund
@@ -147,6 +214,7 @@ test('guest retries order creation and reconciles payment after returning from t
   await page.getByPlaceholder('Город').fill('Тестовый город')
   await page.getByPlaceholder('Индекс').fill('123456')
   await page.getByPlaceholder('Страна').fill('Россия')
+  await page.getByRole('checkbox', { name: /Принимаю оферту/ }).check()
 
   const create = page.getByRole('button', { name: 'Создать заказ' })
   await create.click()
@@ -186,6 +254,34 @@ test('guest retries order creation and reconciles payment after returning from t
   await expect(page.getByRole('button', { name: 'Перейти к оплате' })).toHaveCount(0)
   expect(guestPaymentPosts).toBe(1)
 
+  publishedEdition = editionB
+  const secondTab = await page.context().newPage()
+  await secondTab.goto(`/checkout/return?order_id=${saved!.id}`)
+  expect(await secondTab.evaluate(id => sessionStorage.getItem(`sale-terms:order:${id}`), saved!.id)).toBeNull()
+  await expect(secondTab.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  await expect(secondTab.getByText(`Текущая версия условий ${editionB}`, { exact: true })).toBeVisible()
+  await expect(secondTab.getByText('Платёж возвращён')).toBeVisible()
+
+  await secondTab.evaluate(({ id, version }) => {
+    sessionStorage.setItem(`sale-terms:order:${id}`, JSON.stringify({ version, seller: 'Чужой снимок вкладки' }))
+  }, { id: saved!.id, version: editionB })
+  await secondTab.reload()
+  await expect(secondTab.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  await expect(secondTab.getByText('Чужой снимок вкладки')).toHaveCount(0)
+  await secondTab.evaluate(id => sessionStorage.removeItem(`sale-terms:order:${id}`), saved!.id)
+
+  guestEdition = null
+  await secondTab.reload()
+  await expect(secondTab.getByText('Платёж возвращён')).toBeVisible()
+  await expect(secondTab.getByText(/Принята версия условий/)).toHaveCount(0)
+  await refresh.click()
+  await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+
+  deniedGuestPayment = true
+  await refresh.click()
+  await expect(page.getByText('Не удалось проверить оплату заказа')).toBeVisible()
+  await expect(page.getByText(/Принята версия условий|Продавец Магазин/)).toHaveCount(0)
+
   await page.goto('/checkout/return?order_id=another-order&refunded_amount=1000.00')
   await expect(page.getByText('Не удалось проверить оплату заказа')).toBeVisible()
   await expect(page.getByText('Возвращено')).toHaveCount(0)
@@ -206,9 +302,11 @@ test('buyer resumes payment from the order details page', async ({ page }) => {
   await page.goto(`/orders/${buyerOrderId}`)
   await expect(page.getByRole('heading', { name: `Заказ #${buyerOrderId}` })).toBeVisible()
   await expect(page.getByText('К оплате 1000.00 RUB')).toBeVisible()
+  await expect(page.getByText(`Принята версия условий ${editionB}`, { exact: true })).toHaveCount(1)
   await page.getByRole('button', { name: 'Перейти к оплате' }).click()
   await expect(page).toHaveURL(`/checkout/return?order_id=${buyerOrderId}`)
   await expect(page.getByText('Оплата подтверждена')).toBeVisible()
+  await expect(page.getByText(`Принята версия условий ${editionB}`, { exact: true })).toHaveCount(1)
   await expect(page.getByText('Возвращено: 250.25 RUB')).toBeVisible()
 
   await page.goto(`/orders/${buyerOrderId}`)
@@ -235,4 +333,131 @@ test('agent purchase and its order card show the Core refund when storefront pay
   await expect(page.getByText('Возвращено: 250.25 RUB')).toHaveCount(1)
   await expect(page.getByText('Возврат в обработке: 100.10 RUB')).toHaveCount(1)
   await expect(page.getByText('Перейти к оплате')).toHaveCount(0)
+})
+
+test('buyer sees the accepted edition after signing in and refreshing the order', async ({ page, context }) => {
+  publishedEdition = editionA
+  await page.goto('/orders/history-a')
+  await expect(page.getByText(`Текущая версия условий ${editionA}`, { exact: true })).toBeVisible()
+  await expect(page.getByText(/Принята версия условий/)).toHaveCount(0)
+
+  publishedEdition = editionB
+  await page.getByRole('link', { name: 'Войдите', exact: true }).click()
+  await expect(page.getByPlaceholder('Введите пароль')).toBeVisible()
+  await page.getByPlaceholder('example@email.com').fill('history-buyer@example.test')
+  await page.getByPlaceholder('Введите пароль').fill('synthetic-password')
+  const signIn = page.getByRole('button', { name: 'Войти', exact: true })
+  await expect(signIn).toBeEnabled()
+  await signIn.click()
+  await expect(page).toHaveURL('/orders/history-a')
+  await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  await expect(page.getByText(`Текущая версия условий ${editionB}`, { exact: true })).toBeVisible()
+
+  const secondTab = await context.newPage()
+  await secondTab.addInitScript(version => {
+    sessionStorage.setItem('sale-terms:order:history-a', JSON.stringify({ version, seller: 'Чужой снимок вкладки', total: 999 }))
+  }, editionB)
+  await secondTab.goto('/orders/history-a')
+  await expect(secondTab.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  await expect(secondTab.getByText('Чужой снимок вкладки')).toHaveCount(0)
+
+  await secondTab.goto('/orders/history-b')
+  await expect(secondTab.getByText(`Принята версия условий ${editionB}`, { exact: true })).toBeVisible()
+  await secondTab.goto('/orders/history-legacy')
+  await expect(secondTab.getByRole('heading', { name: 'Заказ #history-legacy' })).toBeVisible()
+  await expect(secondTab.getByText(/Принята версия условий/)).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click()
+  await expect(page.getByText('Заказ отменён.')).toBeVisible()
+  await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  await expect(page.getByText(`Принята версия условий ${editionB}`, { exact: true })).toHaveCount(0)
+
+  historyCancelled = false
+  await page.reload()
+  await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  failedDetail = true
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click()
+  await expect(page.getByText('Заказ отменён.')).toBeVisible()
+  await expect(page.getByText(/Принята версия условий/)).toHaveCount(0)
+})
+
+test('guest details use the existing access link and omit the edition on denial or failure', async ({ page, context }) => {
+  const guestPath = (orderId: string, token: string) => `/guest-orders/${orderId}?${new URLSearchParams({ token })}`
+  publishedEdition = editionA
+  await page.goto(guestPath('history-a', historyGuest))
+  await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  publishedEdition = editionB
+
+  const secondTab = await context.newPage()
+  await secondTab.goto(guestPath('history-a', historyGuest))
+  await expect(secondTab.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  await expect(secondTab.getByText(`Текущая версия условий ${editionB}`, { exact: true })).toBeVisible()
+  await secondTab.goto(guestPath('history-b', historyGuest))
+  await expect(secondTab.getByText(`Принята версия условий ${editionB}`, { exact: true })).toBeVisible()
+  await secondTab.goto(guestPath('history-legacy', historyGuest))
+  await expect(secondTab.getByRole('heading', { name: 'Заказ #history-legacy' })).toBeVisible()
+  await expect(secondTab.getByText(/Принята версия условий/)).toHaveCount(0)
+
+  const denied = secondTab.waitForResponse(response => response.url().includes('/api/orders/history-a?'))
+  await secondTab.goto(guestPath('history-a', 'invalid-token'))
+  expect((await denied).status()).toBe(401)
+  expect((await denied).headers()['x-sale-terms-version']).toBeUndefined()
+  await expect(secondTab.getByText('Заказ недоступен.')).toBeVisible()
+  await expect(secondTab.getByText(/Принята версия условий/)).toHaveCount(0)
+  expect(await secondTab.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(historyGuest)
+
+  failedDetail = true
+  await page.reload()
+  await expect(page.getByText('Не удалось загрузить заказ.')).toBeVisible()
+  await expect(page.getByText(/Принята версия условий/)).toHaveCount(0)
+})
+
+test('order status matches the seller receipt to the edition and ignores a late result for a previous ID', async ({ page }) => {
+  await page.addInitScript(({ token, versionA }) => {
+    localStorage.setItem('sf_session_v1', JSON.stringify({ token, email: 'history-buyer@example.test' }))
+    const receipt = { version: versionA, seller: 'Исторический продавец', total: 999 }
+    sessionStorage.setItem('sale-terms:order:history-a', JSON.stringify(receipt))
+    sessionStorage.setItem('sale-terms:order:history-b', JSON.stringify(receipt))
+  }, { token: historyBuyer, versionA: editionA })
+  await page.clock.install()
+  let oldReads = 0
+  let releasePrevious!: () => void
+  const previousRead = new Promise<void>(resolve => { releasePrevious = resolve })
+  onHistoryRead = async id => {
+    if (id === 'history-a' && ++oldReads === 2) await previousRead
+  }
+  try {
+    await page.goto('/order-status?id=history-a')
+    await expect(page.getByRole('heading', { name: 'Заказ №history-a принят' })).toBeVisible()
+    await expect(page.getByText('Продавец Исторический продавец')).toBeVisible()
+    await expect(page.getByText(/Принята версия условий/)).toHaveCount(1)
+    await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+
+    await page.clock.fastForward(5500)
+    await expect.poll(() => oldReads).toBe(2)
+    await page.getByPlaceholder('ID заказа').fill('history-b')
+    await expect(page.getByText(/Принята версия условий/)).toHaveCount(0)
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click()
+    await expect(page.getByText(`Принята версия условий ${editionB}`, { exact: true })).toBeVisible()
+    await expect(page.getByText('Продавец Исторический продавец')).toHaveCount(0)
+    releasePrevious()
+    await page.clock.fastForward(11_000)
+    expect(oldReads).toBe(2)
+    await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toHaveCount(0)
+
+    failedDetail = true
+    await page.clock.fastForward(5500)
+    await expect(page.getByText('Не удалось загрузить заказ.')).toBeVisible()
+    await expect(page.getByText(/Принята версия условий/)).toHaveCount(0)
+    failedDetail = false
+    await page.clock.fastForward(5500)
+    await expect(page.getByText(`Принята версия условий ${editionB}`, { exact: true })).toBeVisible()
+
+    failedDetail = true
+    await page.goto('/order-status?id=history-a')
+    await expect(page.getByText('Не удалось загрузить заказ.')).toBeVisible()
+    await expect(page.getByText(/Принята версия условий|Исторический продавец/)).toHaveCount(0)
+  } finally {
+    releasePrevious()
+  }
 })

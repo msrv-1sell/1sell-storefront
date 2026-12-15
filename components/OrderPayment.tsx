@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useBuyerToken } from '../lib/buyer-session'
+import { readAcceptedSaleTermsVersion, type SaleTermsReceipt } from '../lib/sale-terms'
 import RefundSummary, { type RefundAmounts } from './RefundSummary'
 
 type Payment = {
@@ -39,6 +40,8 @@ type Props = {
   orderId: string
   notFoundFallback?: ReactNode
   disabled?: boolean
+  showSaleTermsVersion?: boolean
+  saleTermsReceipt?: SaleTermsReceipt
 }
 
 export default function OrderPayment(props: Props) {
@@ -47,8 +50,11 @@ export default function OrderPayment(props: Props) {
   return <PaymentStatus key={JSON.stringify([props.orderId, token])} {...props} token={token} />
 }
 
-function PaymentStatus({ orderId, notFoundFallback, disabled, token }: Props & { token: string | null }) {
+function PaymentStatus({
+  orderId, notFoundFallback, disabled, showSaleTermsVersion, saleTermsReceipt, token,
+}: Props & { token: string | null }) {
   const [payment, setPayment] = useState<Payment>()
+  const [acceptance, setAcceptance] = useState<{ version?: string; legacyResponse: boolean }>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [notFound, setNotFound] = useState(false)
@@ -64,6 +70,7 @@ function PaymentStatus({ orderId, notFoundFallback, disabled, token }: Props & {
     setError('')
     setPayment(undefined)
     setNotFound(false)
+    if (method === 'GET') setAcceptance(undefined)
     try {
       const headers = new Headers({ 'x-requested-with': 'storefront' })
       if (token) headers.set('authorization', `Bearer ${token}`)
@@ -80,12 +87,19 @@ function PaymentStatus({ orderId, notFoundFallback, disabled, token }: Props & {
       if (signal.aborted) return
       if (current.order_id !== orderId) throw new Error()
       setPayment(current)
+      if (method === 'GET' && showSaleTermsVersion) {
+        setAcceptance({
+          version: readAcceptedSaleTermsVersion(response.headers),
+          legacyResponse: !response.headers?.has('X-Sale-Terms-Version'),
+        })
+      }
       if (method === 'POST' && !isPaidOrRefunded(current.payment_status)) {
         const url = redirectUrl(current.next_action)
         if (url) window.location.assign(url)
       }
     } catch {
       if (!signal.aborted) {
+        setAcceptance(undefined)
         setError(method === 'POST' ? 'Не удалось запустить оплату' : 'Не удалось проверить оплату заказа')
       }
     } finally {
@@ -94,7 +108,7 @@ function PaymentStatus({ orderId, notFoundFallback, disabled, token }: Props & {
         setBusy(false)
       }
     }
-  }, [orderId, token])
+  }, [orderId, showSaleTermsVersion, token])
 
   useEffect(() => {
     // The card's fallback comes from the order read that preceded this first check.
@@ -107,6 +121,7 @@ function PaymentStatus({ orderId, notFoundFallback, disabled, token }: Props & {
 
   const canPay = payment?.reservation_state === 'held' &&
     ['not_started', 'unavailable', 'created', 'pending', 'requires_action'].includes(payment.payment_status)
+  const version = acceptance?.version ?? (acceptance?.legacyResponse ? saleTermsReceipt?.version : undefined)
 
   if (notFound) return <>{notFoundFallback}</>
 
@@ -114,6 +129,10 @@ function PaymentStatus({ orderId, notFoundFallback, disabled, token }: Props & {
     <section>
       <h2>Оплата заказа №{orderId}</h2>
       {payment && <>
+        {version && <>
+          {saleTermsReceipt?.version === version && <p>Продавец {saleTermsReceipt.seller}</p>}
+          <p style={{ overflowWrap: 'anywhere' }}>Принята версия условий {version}</p>
+        </>}
         {!isPaidOrRefunded(payment.payment_status) && <p>К оплате {payment.amount} {payment.currency}</p>}
         <p role="status">{statusLabels[payment.payment_status] || payment.payment_status}</p>
         <RefundSummary summary={payment.refund_summary} />

@@ -25,6 +25,10 @@ export default withStore(async (req, res, store) => {
     res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json')
     const text = await upstream.text()
     if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
+    if (req.method === 'GET' && upstream.ok && upstream.status !== 204) {
+      const version = upstream.headers.get('X-Sale-Terms-Version')
+      if (version) res.setHeader('X-Sale-Terms-Version', version)
+    }
     return res.status(upstream.status).send(text)
   } catch {
     return res.status(502).json({ error: 'Core API unavailable' })

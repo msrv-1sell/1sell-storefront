@@ -86,7 +86,7 @@ function SaleTermsFooter({ showSeller }: { showSeller: boolean }) {
   const sellerTerms = showSeller ? terms?.terms : null;
   return sellerTerms || privacy ? (
     <footer style={{ maxWidth: 1200, margin: "0 auto", padding: 16 }}>
-      {sellerTerms && <SellerTerms terms={sellerTerms} />}
+      {sellerTerms && <SellerTerms terms={sellerTerms} current />}
       {privacy && <PrivacyPolicyLink notice={privacy} />}
     </footer>
   ) : null;

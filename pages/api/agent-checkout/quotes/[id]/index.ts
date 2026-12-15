@@ -12,6 +12,8 @@ export default withStore((req, res, store) => {
     res.setHeader('Cache-Control', 'private, no-store')
     return res.status(401).json({ error: 'Buyer session required' })
   }
-  return forwardBuyerRequest(req, res, store, `agent-checkout/quotes/${id}`, 'GET', undefined, undefined,
-    output => setConfirmedQuoteAcceptanceHeader(res, store.tenantId, id, output))
+  return forwardBuyerRequest(req, res, store, `agent-checkout/quotes/${id}`, 'GET', undefined, undefined, {
+    saleTermsVersion: true,
+    onMissingSaleTermsVersion: output => setConfirmedQuoteAcceptanceHeader(res, store.tenantId, id, output),
+  })
 })

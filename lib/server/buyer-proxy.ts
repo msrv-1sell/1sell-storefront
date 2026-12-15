@@ -16,7 +16,7 @@ export function buyerCoreRequest(
   if (query) url.search = query.toString()
   const body = requestBody === undefined ? undefined : JSON.stringify(requestBody)
   if (body !== undefined) headers.set('content-type', 'application/json')
-  return store.fetchCore(url.toString(), { method, headers, redirect: 'error', body })
+  return store.fetchCore(url.toString(), { method, headers, cache: 'no-store', redirect: 'error', body })
 }
 
 export async function forwardBuyerRequest(
@@ -27,7 +27,7 @@ export async function forwardBuyerRequest(
   method: 'GET' | 'POST',
   query?: URLSearchParams,
   requestBody?: unknown,
-  onSuccess?: (output: string) => Promise<void>,
+  options?: { saleTermsVersion: true; onMissingSaleTermsVersion?: (output: string) => Promise<void> },
 ) {
   res.setHeader('Cache-Control', 'private, no-store')
   if (req.method !== method) {
@@ -40,10 +40,10 @@ export async function forwardBuyerRequest(
     if (upstream.status === 204) return res.status(204).end()
     const output = await upstream.text()
     if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, output)
-    if (upstream.ok) {
+    if (upstream.ok && options?.saleTermsVersion) {
       const acceptedVersion = upstream.headers.get('X-Sale-Terms-Version')
       if (acceptedVersion) res.setHeader('X-Sale-Terms-Version', acceptedVersion)
-      if (onSuccess && !acceptedVersion) await onSuccess(output)
+      else await options.onMissingSaleTermsVersion?.(output)
     }
     res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json')
     return res.status(upstream.status).send(output)

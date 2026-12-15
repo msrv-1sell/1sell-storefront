@@ -17,6 +17,8 @@ export default withStore((req, res, store) => {
   if (!/^Bearer\s+\S+$/i.test(authorization) || /^Bearer\s+agent_/i.test(authorization)) {
     return res.status(401).json({ error: 'Buyer session required' })
   }
-  return forwardBuyerRequest(req, res, store, `agent-checkout/quotes/${id}/purchase`, 'GET', undefined, undefined,
-    () => setQuoteAcceptanceHeader(res, store.tenantId, id))
+  return forwardBuyerRequest(req, res, store, `agent-checkout/quotes/${id}/purchase`, 'GET', undefined, undefined, {
+    saleTermsVersion: true,
+    onMissingSaleTermsVersion: () => setQuoteAcceptanceHeader(res, store.tenantId, id),
+  })
 })

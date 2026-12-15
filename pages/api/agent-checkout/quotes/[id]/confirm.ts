@@ -14,7 +14,7 @@ export default withStore(async (req, res, store) => {
 
   const policy = await storeSaleTerms(store)
   if (!policy.required) {
-    return forwardBuyerRequest(req, res, store, path + '/confirm', 'POST')
+    return forwardBuyerRequest(req, res, store, path + '/confirm', 'POST', undefined, undefined, { saleTermsVersion: true })
   }
 
   const authorization = req.headers.authorization || ''
@@ -26,5 +26,5 @@ export default withStore(async (req, res, store) => {
   }
   return forwardBuyerRequest(req, res, store, path + '/confirm', 'POST', undefined, {
     sale_terms_acceptance: { version: policy.terms.version },
-  })
+  }, { saleTermsVersion: true })
 })
