@@ -11,10 +11,11 @@ type Props = {
   editorial?: boolean;
   lang?: 'ru' | 'en';
   addLabel?: string;
+  compactActions?: boolean;
 };
 
 export default function CatalogGrid({
-  products, onAddToCart, onAdd, isLoading, editorial = false, lang = 'ru', addLabel = 'В корзину',
+  products, onAddToCart, onAdd, isLoading, editorial = false, lang = 'ru', addLabel = 'В корзину', compactActions = false,
 }: Props) {
   function handleAddToCart(product: Product, id: string) {
     if (onAddToCart) onAddToCart(product);
@@ -59,7 +60,7 @@ export default function CatalogGrid({
             </a>
             <div className="catalog-product-actions">
               <button type="button" onClick={() => handleAddToCart(product, id)}>
-                {addLabel}{price && ` — ${price}`}
+                {addLabel}{!compactActions && price && ` — ${price}`}
               </button>
             </div>
           </li>

@@ -12,9 +12,10 @@ import { useStorePolicies } from './SaleTerms';
 interface HeaderProps {
   onSearch?: (query: string) => void;
   sticky?: boolean;
+  className?: string;
 }
 
-const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
+const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true, className }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [session, setSessionState] = useState<Session>(null);
   const router = useRouter();
@@ -82,7 +83,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true }) => {
   const totalSum = cart.total ?? cart.items.reduce((sum, item) => sum + (item.price || 0) * item.qty, 0);
 
   return (
-    <header className={appearance ? 'store-appearance-header' : undefined} style={{
+    <header className={[appearance && 'store-appearance-header', className].filter(Boolean).join(' ') || undefined} style={{
       backgroundColor: appearance ? 'var(--appearance-surface)' : '#fff',
       borderBottom: '1px solid #e5e7eb',
       padding: '12px 0',

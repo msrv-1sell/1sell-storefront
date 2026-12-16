@@ -42,12 +42,14 @@ interface CatalogPageProps {
   title?: string;
   category?: string;
   secondaryHeading?: boolean;
+  home?: boolean;
 }
 
 const CatalogPage: React.FC<CatalogPageProps> = ({
   title = "Каталог",
   category = "",
   secondaryHeading = false,
+  home = false,
 }) => {
   const router = useRouter();
   const editorial = useStorefrontLayout() === 'editorial';
@@ -269,7 +271,7 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
       {/* Двухколоночный layout */}
       <div className="catalog-layout">
         {/* Левая панель - фильтры */}
-        <aside>{editorial
+        <aside>{editorial || home
           ? <details className="editorial-filters"><summary>{t('filters_categories')}</summary>{filters}</details>
           : filters}
         </aside>
@@ -360,6 +362,7 @@ const CatalogPage: React.FC<CatalogPageProps> = ({
                   editorial={editorial}
                   lang={lang}
                   addLabel={t('add_to_cart')}
+                  compactActions={home}
                   onAdd={(id, title, price) => { add({ productId: id, title, price }); }} 
                 />
               )}

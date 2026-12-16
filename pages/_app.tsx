@@ -9,6 +9,7 @@ import { AppearanceProvider } from "../components/StoreAppearance";
 import { sendWebVital, setBrowserMonitoringAllowed } from "../lib/monitoring";
 import { isExistingOrderPage, storeComplaintsLabel } from "../lib/legal-publication";
 import "../styles/globals.css";
+import "../styles/storefront-home.css";
 
 export default function App({ Component, pageProps, router }: AppProps) {
   useEffect(() => {

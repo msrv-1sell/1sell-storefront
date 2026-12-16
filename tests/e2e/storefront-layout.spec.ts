@@ -244,7 +244,7 @@ test('standard остаётся доступен при откате, старо
   await other.goto(otherOrigin)
   expect(await (await otherAppearance).json()).toMatchObject({ settings: null, layout: 'standard' })
   await expect(other.locator('[data-storefront-layout="standard"]')).toHaveCount(1)
-  await expect(other.getByRole('heading', { level: 1, name: 'Каталог' })).toBeVisible()
+  await expect(other.getByRole('heading', { level: 1, name: 'Найдите своё.' })).toBeVisible()
   await expect(other.getByText(settings.headline)).toHaveCount(0)
 
   const legacyHeadline = '<img src="https://invalid.example.test/injected.png" onerror="alert(1)">'
@@ -256,7 +256,7 @@ test('standard остаётся доступен при откате, старо
     const refreshed = page.waitForResponse(response => response.url().endsWith('/api/appearance'))
     await page.reload()
     expect((await (await refreshed).json()).settings).not.toHaveProperty('html')
-    await expect(page.getByRole('heading', { level: 2, name: legacyHeadline })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: legacyHeadline })).toBeVisible()
     await expect(page.locator('img[src*="invalid.example.test"], img[src="/bad.png"]')).toHaveCount(0)
     await expect(page.locator('[data-storefront-layout="standard"]')).toHaveCount(1)
   }
@@ -264,8 +264,71 @@ test('standard остаётся доступен при откате, старо
   const failed = page.waitForResponse(response => response.url().endsWith('/api/appearance'))
   await page.reload()
   expect((await failed).status()).toBe(503)
-  await expect(page.getByRole('heading', { level: 1, name: 'Каталог' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Найдите своё.' })).toBeVisible()
   await expect(page.getByRole('link', { name: product.title, exact: true })).toBeVisible()
+})
+
+test('основная витрина загружает слои, учитывает отключение анимации и оставляет каталог доступным', async ({ page }) => {
+  layoutResponse = { version: null, settings: null, layout: 'standard' }
+  await page.setViewportSize({ width: 1440, height: 850 })
+  await page.goto('/')
+  const backdrop = page.locator('.home-hero-backdrop')
+  const sculpture = page.locator('.home-hero-sculpture')
+  for (const layer of [backdrop, sculpture]) {
+    await expect.poll(() => layer.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  }
+  await expect(page.getByRole('heading', { level: 1, name: 'Найдите своё.' })).toBeVisible()
+  await expect(page.getByRole('link', { name: product.title, exact: true })).toBeVisible()
+  await assertWidth(page, 1440)
+  const grid = await page.locator('.home-catalog .catalog-products').boundingBox()
+  const language = await page.getByRole('button', { name: 'RU', exact: true }).boundingBox()
+  expect(language!.x).toBeGreaterThanOrEqual(grid!.x + grid!.width)
+
+  const position = (layer: Locator) => layer.evaluate(node => new DOMMatrix(getComputedStyle(node).transform).m42)
+  await page.evaluate(() => window.scrollTo(0, 360))
+  await expect.poll(() => position(backdrop)).toBeGreaterThan(0)
+  await expect.poll(() => position(sculpture)).toBeLessThan(0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect.poll(() => sculpture.evaluate(node => getComputedStyle(node).transform)).toBe('none')
+
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 850 })
+    await assertWidth(page, width)
+    const image = page.locator('.home-catalog .catalog-product-media img').first()
+    await expect.poll(() => image.evaluate(node => {
+      const bounds = node.getBoundingClientRect()
+      const frame = node.closest('.catalog-product-media')!.getBoundingClientRect()
+      return bounds.width <= frame.width && bounds.height <= frame.height
+    })).toBe(true)
+  }
+  await page.getByRole('link', { name: 'Смотреть каталог' }).press('Enter')
+  await expect.poll(() => new URL(page.url()).hash).toBe('#catalog')
+  const filters = page.locator('.home-catalog summary')
+  await filters.press('Enter')
+  await expect(page.getByRole('checkbox', { name: /Синий/ })).toBeVisible()
+  await assertWidth(page, 320)
+
+  await page.getByRole('button', { name: 'RU', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Find your thing.' })).toBeVisible()
+  const search = page.getByRole('textbox', { name: 'Search the store' })
+  await search.fill('рюкзак')
+  const results = page.waitForRequest(request => {
+    const url = new URL(request.url())
+    return url.pathname === '/api/catalog/products' && url.searchParams.get('q') === 'рюкзак'
+  })
+  await search.press('Enter')
+  await results
+  await expect(page.getByRole('heading', { level: 1, name: 'Catalog' })).toBeVisible()
+  await expect(sculpture).toHaveCount(0)
+})
+
+test('основная витрина показывает собственную обложку магазина', async ({ page }) => {
+  layoutResponse = { version: 'custom-cover', settings, layout: 'standard' }
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1, name: settings.headline })).toBeVisible()
+  await expect(page.getByText(settings.description)).toBeVisible()
+  await expect.poll(() => page.locator('.home-hero-cover').evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  await expect(page.locator('.home-hero-sculpture')).toHaveCount(0)
 })
 
 test('после исчерпания ИИ каталог, выбранный SKU и гостевой заказ доступны на 390 px', async ({ page, context }, info) => {
