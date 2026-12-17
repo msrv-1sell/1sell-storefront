@@ -150,7 +150,7 @@ npm exec --no -- tsc --project tsconfig.app.json --noEmit --incremental false
 npm run build
 ```
 
-The validator checks the pinned [Core OpenAPI 0.1.44](contracts/http/core.openapi.yaml), its [local DTO references](contracts/schemas/dto) and the [generated TypeScript types](lib/generated/core.d.ts). CI reads the vendored files from a single storefront checkout. For a deliberate contract update, take the YAML and DTOs from the same Core revision, update the pinned version in the [validator](scripts/validate_openapi.py), run `npm run gen:types`, and validate again.
+The validator checks the pinned [Core OpenAPI 0.1.45](contracts/http/core.openapi.yaml), its [local DTO references](contracts/schemas/dto) and the [generated TypeScript types](lib/generated/core.d.ts). CI reads the vendored files from a single storefront checkout. For a deliberate contract update, take the YAML and DTOs from the same Core revision, update the pinned version in the [validator](scripts/validate_openapi.py), run `npm run gen:types`, and validate again.
 
 Run the production browser suites after building.
 

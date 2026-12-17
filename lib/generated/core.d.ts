@@ -362,6 +362,13 @@ export interface paths {
     /** Прочитать свой заказ */
     get: operations["getBuyerOrder"];
   };
+  "/guest-orders/{order_id}": {
+    /**
+     * Прочитать гостевой заказ по токену из ссылки
+     * @description Нужен действующий гостевой токен именно этого заказа. В SaaS обращение к Core также требует авторизованного интеграционного ключа магазина с правом read или readwrite. Режим on-prem без ключей API по-прежнему проверяет гостевой токен.
+     */
+    get: operations["getGuestOrderInfo"];
+  };
   "/orders/{order_id}/cancel": {
     /**
      * Отменить свой неоплаченный заказ в SaaS
@@ -393,7 +400,7 @@ export interface paths {
   "/seller/shops/{tenant_id}/appearance/storefronts": {
     /**
      * Получить каталог витрин для редактора оформления
-     * @description Требуется сессия продавца с правом appearance.read для указанного магазина. Допустим выбор встроенных и общественных шаблонов appearance-v1. Коммерческие карточки и отдельные приложения доступны для просмотра.
+     * @description Требуется сессия продавца с правом appearance.read для указанного магазина. Допустим выбор встроенных и общественных шаблонов appearance-v1. Отдельные приложения доступны для просмотра. Для коммерческих шаблонов в настроенном on-prem поле selectable указывает допуск к точной версии для этого магазина.
      */
     get: operations["listSellerStorefronts"];
   };
@@ -739,6 +746,8 @@ export interface components {
       distribution: "builtin" | "community" | "commercial";
       /** @example appearance-v1 */
       compatibility: string;
+      /** @description Допуск коммерческого шаблона для магазина. В SaaS и без офлайн-поставки отсутствует. */
+      selectable?: boolean;
       /** @description Для шаблона задано, для самостоятельного приложения равно null. */
       preset: ({
         /** @enum {string} */
@@ -1328,6 +1337,20 @@ export interface components {
           price: number | null;
         })[];
     });
+    GuestOrderInfo: {
+      order_id: string;
+      status: string;
+      total: number | null;
+      /** Format: date-time */
+      created_at: string | null;
+      items: ({
+          offer_id: string;
+          qty: number;
+          price: number | null;
+        })[];
+      payment_status: string | null;
+      payment_url: string | null;
+    };
     SellerPaymentDiscrepancies: {
       has_more: boolean;
       records: ({
@@ -1792,8 +1815,10 @@ export interface components {
   headers: {
     /** @description Гостевой токен при создании заказа или повторе с исходным токеном. Срок действия 48 часов. */
     GuestOrderSession: string;
-    /** @description URL-кодированная версия принятой оферты. Присутствует после сохранения согласия. */
+    /** @description Версия условий, сохранённая при акцепте для этой операции. При чтении заказа присутствует только при наличии сохранённой записи и успешной проверке доступа. Байты UTF-8 кодируются процентным представлением. Декодируйте строку один раз. */
     SaleTermsVersion: string;
+    /** @description Ответ предназначен для текущего клиента и не подлежит кешированию. */
+    PrivateNoStore: "private, no-store";
     /** @description Allowed requests in the current window */
     "RateLimit-Limit": number;
     /** @description Remaining requests in the current window */
@@ -4077,8 +4102,12 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Успешный ответ */
+      /** @description Заказ покупателя. Версия условий присутствует, если для заказа сохранён акцепт. */
       200: {
+        headers: {
+          "X-Sale-Terms-Version": components["headers"]["SaleTermsVersion"];
+          "Cache-Control": components["headers"]["PrivateNoStore"];
+        };
         content: {
           "application/json": components["schemas"]["BuyerOrderDetail"];
         };
@@ -4100,6 +4129,53 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["AgentCommerceError"];
         };
+      };
+    };
+  };
+  /**
+   * Прочитать гостевой заказ по токену из ссылки
+   * @description Нужен действующий гостевой токен именно этого заказа. В SaaS обращение к Core также требует авторизованного интеграционного ключа магазина с правом read или readwrite. Режим on-prem без ключей API по-прежнему проверяет гостевой токен.
+   */
+  getGuestOrderInfo: {
+    parameters: {
+      query: {
+        /** @description Токен доступа из гостевой ссылки. Отличается от X-Guest-Order-Session. */
+        token: string;
+      };
+      path: {
+        order_id: string;
+      };
+    };
+    responses: {
+      /** @description Гостевой заказ. Версия условий присутствует, если для заказа сохранён акцепт. */
+      200: {
+        headers: {
+          "X-Sale-Terms-Version": components["headers"]["SaleTermsVersion"];
+          "Cache-Control": components["headers"]["PrivateNoStore"];
+        };
+        content: {
+          "application/json": components["schemas"]["GuestOrderInfo"];
+        };
+      };
+      /** @description Недействительный или истёкший токен либо отсутствует обязательный доступ к магазину. */
+      401: {
+        content: never;
+      };
+      /** @description Недостаточные полномочия интеграционного ключа. */
+      403: {
+        content: never;
+      };
+      /** @description Заказ не найден в выбранном магазине. */
+      404: {
+        content: never;
+      };
+      /** @description Не передан гостевой токен. */
+      422: {
+        content: never;
+      };
+      /** @description Превышен лимит запросов. */
+      429: {
+        content: never;
       };
     };
   };
@@ -4286,7 +4362,7 @@ export interface operations {
   };
   /**
    * Получить каталог витрин для редактора оформления
-   * @description Требуется сессия продавца с правом appearance.read для указанного магазина. Допустим выбор встроенных и общественных шаблонов appearance-v1. Коммерческие карточки и отдельные приложения доступны для просмотра.
+   * @description Требуется сессия продавца с правом appearance.read для указанного магазина. Допустим выбор встроенных и общественных шаблонов appearance-v1. Отдельные приложения доступны для просмотра. Для коммерческих шаблонов в настроенном on-prem поле selectable указывает допуск к точной версии для этого магазина.
    */
   listSellerStorefronts: {
     parameters: {
@@ -5429,6 +5505,10 @@ export interface operations {
     responses: {
       /** @description Текущее состояние оплаты и резерва */
       200: {
+        headers: {
+          "X-Sale-Terms-Version": components["headers"]["SaleTermsVersion"];
+          "Cache-Control": components["headers"]["PrivateNoStore"];
+        };
         content: {
           "application/json": components["schemas"]["StorefrontOrderPayment"];
         };

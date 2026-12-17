@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 
-VERSION = "0.1.44"
+VERSION = "0.1.45"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "lib/generated/core.d.ts"
@@ -37,6 +37,7 @@ OPERATIONS = {
     "/integrations/orders": ("get",),
     "/orders/export": ("get",),
     "/orders/{order_id}": ("get",),
+    "/guest-orders/{order_id}": ("get",),
     "/orders/{order_id}/cancel": ("post",),
     "/orders/{order_id}/checkout/payment": ("get", "post"),
     "/orders/statuses:batch": ("patch",),
@@ -212,10 +213,13 @@ def validate_operations(document):
     card_model = internal(catalog["items"]["items"])
     constraints(card_model, "Storefront card", additionalProperties=False)
     card, required = schema_fields(card_model)
-    expect(set(card) == required == {
+    expect(required == {
         "id", "version", "publisher", "name", "description", "countries", "languages", "license",
         "kind", "distribution", "compatibility", "preset",
     }, "Invalid storefront card shape")
+    expect(set(card) == required | {"selectable"}, "Storefront selectable must be optional")
+    constraints(card["selectable"], "Storefront selectable", type="boolean")
+    expect(not card["selectable"].get("nullable"), "Storefront selectable cannot be null")
     constraints(card["kind"], "Storefront kind", enum=["template", "standalone"])
     constraints(card["distribution"], "Storefront distribution", enum=["builtin", "community", "commercial"])
     constraints(card["preset"], "Storefront preset", nullable=True, additionalProperties=False)
@@ -449,6 +453,16 @@ def validate_operations(document):
 
     purchase = "/agent-checkout/quotes/{quote_id}/purchase"
     payment = "/orders/{order_id}/checkout/payment"
+    guest_order = "/guest-orders/{order_id}"
+    responses(paths[guest_order]["get"], guest_order, "200", "401", "403", "404", "422", "429")
+    token = parameters(guest_order, "get", "query")["token"]
+    constraints(token, "Guest order token", required=True)
+    constraints(token["schema"], "Guest order token", type="string")
+    for path in ("/orders/{order_id}", guest_order, payment):
+        headers = paths[path]["get"]["responses"]["200"]["headers"]
+        constraints(internal(headers["X-Sale-Terms-Version"])["schema"], path, type="string")
+        constraints(internal(headers["Cache-Control"])["schema"], path, type="string", enum=["private, no-store"])
+
     for path, method in ((payment, "get"), (payment, "post"), (purchase, "get"), (purchase, "post"),
                          ("/orders/{order_id}", "get"), (SELLER + "/orders/detail", "get")):
         label = f"{method.upper()} {path} refund_summary"
