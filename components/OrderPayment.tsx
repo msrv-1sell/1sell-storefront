@@ -127,7 +127,7 @@ function PaymentStatus({
 
   return (
     <section>
-      <h2>Оплата заказа №{orderId}</h2>
+      <h2 style={{ overflowWrap: 'anywhere' }}>Оплата заказа №<bdi style={{ marginInlineStart: '0.2em' }}>{orderId}</bdi></h2>
       {payment && <>
         {version && <>
           {saleTermsReceipt?.version === version && <p>Продавец {saleTermsReceipt.seller}</p>}

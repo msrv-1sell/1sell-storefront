@@ -4,15 +4,35 @@ import { formatSaleAmount, readAcceptedSaleTermsVersion, readStoredSaleTermsRece
 import { getSession } from '../lib/session'
 import { useEffect, useState } from 'react'
 import Header from '../components/Header'
+import { useI18n } from '../lib/i18n'
+
+const copy = {
+  ru: {
+    title: 'Статус заказа', id: 'ID заказа', check: 'Проверить', share: 'Скопировать ссылку',
+    copied: 'Ссылка скопирована в буфер обмена', loading: 'Загрузка...',
+    unavailable: 'Заказ недоступен.', failed: 'Не удалось загрузить заказ.',
+    order: 'Заказ №', accepted: 'принят', seller: 'Продавец', status: 'Статус',
+    total: 'Сумма', terms: 'Принята версия условий',
+  },
+  en: {
+    title: 'Order status', id: 'Order ID', check: 'Check', share: 'Copy link',
+    copied: 'Link copied to clipboard', loading: 'Loading...',
+    unavailable: 'Order unavailable.', failed: 'Could not load the order.',
+    order: 'Order #', accepted: 'received', seller: 'Seller', status: 'Status',
+    total: 'Total', terms: 'Accepted terms version',
+  },
+}
 
 type Order = { id: string; status?: string; total?: number; saleTermsVersion?: string }
-type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt>; error?: string }
+type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt>; error?: 'unavailable' | 'failed' }
 type Lookup = { id: string; allowLocalReceipt: boolean; revision: number }
 const TERMINAL_STATUSES = new Set(['paid', 'fulfilled', 'failed', 'cancelled', 'canceled', 'completed'])
 
 function OrderStatusResult({ id, token, allowLocalReceipt }: {
   id: string; token: string | null; allowLocalReceipt: boolean
 }) {
+  const { lang } = useI18n()
+  const labels = copy[lang]
   const [result, setResult] = useState<Result>()
 
   useEffect(() => {
@@ -38,7 +58,7 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
         if (signal.aborted) return
         if (!response.ok) {
           if (response.status < 500) polling = false
-          setResult({ error: [401, 403, 404].includes(response.status) ? 'Заказ недоступен.' : 'Не удалось загрузить заказ.' })
+          setResult({ error: [401, 403, 404].includes(response.status) ? 'unavailable' : 'failed' })
           return
         }
         const data = await response.json()
@@ -49,7 +69,7 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
         setResult({ order: { ...data, id, saleTermsVersion }, receipt })
         polling = typeof data.status !== 'string' || !TERMINAL_STATUSES.has(data.status.toLowerCase())
       } catch {
-        if (!signal.aborted) setResult({ error: 'Не удалось загрузить заказ.' })
+        if (!signal.aborted) setResult({ error: 'failed' })
       } finally {
         if (!signal.aborted && polling) timer = setTimeout(() => void load(), 5000)
       }
@@ -61,29 +81,33 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
     }
   }, [id, token, allowLocalReceipt])
 
-  if (!result) return <p>Загрузка...</p>
-  if (result.error) return <p role="alert" style={{ color: '#b00' }}>{result.error}</p>
+  if (!result) return <p>{labels.loading}</p>
+  if (result.error) return <p role="alert" style={{ color: '#b00' }}>{labels[result.error]}</p>
 
   const { order, receipt } = result
   const version = order?.saleTermsVersion ?? receipt?.version
   return (
-    <section style={{ padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
+    <section style={{ overflowWrap: 'anywhere', padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
       {receipt && <>
-        <h2>Заказ №{id} принят</h2>
-        {receipt.seller && <p>Продавец {receipt.seller}</p>}
+        <h2>{labels.order}<bdi style={{ marginInlineStart: '0.2em' }}>{id}</bdi> {labels.accepted}</h2>
+        {receipt.seller && <p>{labels.seller} {receipt.seller}</p>}
       </>}
       {order && <>
         {!receipt && <div><strong>#{order.id}</strong></div>}
-        <div>Статус: {order.status || '—'}</div>
-        <div>Сумма: {order.total ?? '—'}</div>
+        <div>{labels.status}: {order.status || '—'}</div>
+        <div>{labels.total}: {order.total ?? '—'}</div>
       </>}
-      {!order && receipt?.total !== undefined && <p>Сумма {formatSaleAmount(receipt.total)}</p>}
-      {version && <p style={{ overflowWrap: 'anywhere' }}>Принята версия условий {version}</p>}
+      {!order && receipt?.total !== undefined && <p>{labels.total} {lang === 'ru'
+        ? formatSaleAmount(receipt.total)
+        : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'RUB' }).format(receipt.total)}</p>}
+      {version && <p>{labels.terms} {version}</p>}
     </section>
   )
 }
 
 export default function OrderStatusPage() {
+  const { lang } = useI18n()
+  const labels = copy[lang]
   const [id, setId] = useState('')
   const [lookup, setLookup] = useState<Lookup>()
   const token = useBuyerToken()
@@ -100,26 +124,29 @@ export default function OrderStatusPage() {
     <>
       <Header />
       <div style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
-        <h1>Статус заказа</h1>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
-          <input placeholder="ID заказа" value={id} onChange={event => {
-            setId(event.target.value)
-            setLookup(undefined)
-          }} />
-          <button onClick={() => setLookup(previous => ({
-            id,
-            allowLocalReceipt: Boolean(previous?.id === id && previous.allowLocalReceipt && !token && readCheckoutReceipt(id)),
-            revision: (previous?.revision ?? 0) + 1,
-          }))}
-            disabled={!id}>Проверить</button>
-          {id && (
-            <button onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(`${window.location.origin}/order-status?id=${encodeURIComponent(id)}`)
-                alert('Ссылка скопирована в буфер обмена')
-              } catch {}
-            }}>Скопировать ссылку</button>
-          )}
+        <h1>{labels.title}</h1>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+          <input style={{ flex: '1 1 17rem', minWidth: 0 }} aria-label={labels.id} placeholder={labels.id}
+            value={id} onChange={event => {
+              setId(event.target.value)
+              setLookup(undefined)
+            }} />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <button onClick={() => setLookup(previous => ({
+              id,
+              allowLocalReceipt: Boolean(previous?.id === id && previous.allowLocalReceipt && !token && readCheckoutReceipt(id)),
+              revision: (previous?.revision ?? 0) + 1,
+            }))}
+              disabled={!id}>{labels.check}</button>
+            {id && (
+              <button onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(`${window.location.origin}/order-status?id=${encodeURIComponent(id)}`)
+                  alert(labels.copied)
+                } catch {}
+              }}>{labels.share}</button>
+            )}
+          </div>
         </div>
         {lookup && token !== undefined &&
           <OrderStatusResult key={JSON.stringify([lookup.id, token, lookup.revision])}

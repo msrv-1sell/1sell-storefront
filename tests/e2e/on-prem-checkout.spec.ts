@@ -113,7 +113,7 @@ test('on-prem принимает заказ, очищает свою корзи�
   await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
   expect((await cleared).status()).toBe(204)
   await expect(page).toHaveURL(/\/order-status\?id=/)
-  const accepted = page.getByRole('heading', { name: /^Заказ №.+ принят$/ })
+  const accepted = page.getByRole('heading', { name: `Заказ №${orderId} принят`, exact: true })
   await expect(accepted).toHaveText(`Заказ №${orderId} принят`)
   await expect(page.getByText(/^Сумма 250,00\s₽$/)).toBeVisible()
   await expect(page.getByText(/Ошибка при очистке корзины|Заказ недоступен|Принята версия условий|Заказ оплачен/)).toHaveCount(0)
@@ -130,4 +130,33 @@ test('on-prem принимает заказ, очищает свою корзи�
   await expect(otherTab.getByText('Заказ недоступен.')).toBeVisible()
   await expect(otherTab.getByRole('heading', { name: /принят/ })).toHaveCount(0)
   expect((await request.get(origin + '/api/orders/' + orderId)).status()).toBe(401)
+})
+
+test('order lookup and a long receipt fit narrow and wide screens in both languages', async ({ page }) => {
+  const id = 'a'.repeat(64)
+  await page.addInitScript(order => {
+    sessionStorage.setItem('checkout:on-prem:receipt', JSON.stringify(order))
+  }, { id, total: 250 })
+  await page.goto(origin + '/order-status?id=' + id)
+
+  for (const lang of ['ru', 'en']) {
+    if (lang === 'en') await page.locator('.language-switcher button').click()
+    const ru = lang === 'ru'
+    const input = page.getByRole('textbox', { name: ru ? 'ID заказа' : 'Order ID', exact: true })
+    const check = page.getByRole('button', { name: ru ? 'Проверить' : 'Check', exact: true })
+    const share = page.getByRole('button', { name: ru ? 'Скопировать ссылку' : 'Copy link', exact: true })
+    const receipt = page.getByRole('heading', { level: 2, name: new RegExp(id) })
+    await expect(input).toHaveValue(id)
+    await expect(receipt).toContainText(ru ? 'принят' : 'received')
+
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const control of [input, check, share, receipt]) {
+        await expect(control).toBeInViewport({ ratio: 1 })
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    }
+    await check.click()
+    await expect(receipt).toBeVisible()
+  }
 })

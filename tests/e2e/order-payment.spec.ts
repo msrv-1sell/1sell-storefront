@@ -461,3 +461,14 @@ test('order status matches the seller receipt to the edition and ignores a late 
     releasePrevious()
   }
 })
+
+test('the payment return heading wraps an unbroken order ID on mobile', async ({ page }) => {
+  const id = 'a'.repeat(64)
+  await page.goto('/checkout/return?order_id=' + id)
+  const heading = page.getByRole('heading', { level: 2, name: new RegExp(id) })
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(heading).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+})
