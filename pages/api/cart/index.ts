@@ -1,4 +1,4 @@
-import { withStore } from '../../../lib/server/store-api'
+import { setLegacyCartCookie, withStore } from '../../../lib/server/store-api'
 import { sendProxyResponse } from '../../../lib/server/proxy-response'
 import legacyFetch from 'cross-fetch';
 
@@ -105,15 +105,11 @@ export default withStore(async (req, res, store) => {
       status = upstream.status;
     }
 
-    // Обрабатываем cookie для cart_id при успешном ответе
+    // Keep the legacy ID only when Core did not establish a guest session.
     if (!store.hostname && (status === 200 || status === 201)) {
       try {
         const data = JSON.parse(text);
-        if (data.id || data.cart_id) {
-          const cartId = data.id || data.cart_id;
-          // Устанавливаем HttpOnly cookie для cart_id
-          res.setHeader('Set-Cookie', `cart_id=${cartId}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}`); // 30 дней
-        }
+        setLegacyCartCookie(req, res, data.id || data.cart_id);
       } catch (e) {
         // Игнорируем ошибки парсинга JSON
       }

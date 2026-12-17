@@ -6,6 +6,17 @@ import { resolveStoreWithCore, type Store } from './store-domain'
 
 type CoreFetch = (url: string, init?: RequestInit) => Promise<Response>
 
+function cartGuestToken(req: NextApiRequest) {
+  const token = req.cookies.guest_token
+  return token && /^[a-f0-9]{32}$/.test(token) ? token : undefined
+}
+
+export function setLegacyCartCookie(req: NextApiRequest, res: NextApiResponse, id: unknown) {
+  if (typeof id !== 'string' || !id || cartGuestToken(req) ||
+      String(res.getHeader('Set-Cookie') ?? '').startsWith('guest_token=')) return
+  res.setHeader('Set-Cookie', `cart_id=${encodeURIComponent(id)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=2592000`)
+}
+
 export type StoreApi = Store & {
   coreBase: (fallback: string, useLegacyPublicBase?: boolean) => string
   fetchCore: CoreFetch
@@ -62,16 +73,25 @@ export function withStore(
     if (!api) {
       return res.status(503).json({ error: 'CORE_API_BASE_URL not configured' })
     }
-    if (store.hostname && options.guestCart) {
+    if (options.guestCart) {
       const { fetchCore } = api
-      const token = req.cookies.guest_token
-      const guest = token && /^[a-f0-9]{32}$/.test(token) ? token : undefined
+      const guest = cartGuestToken(req)
       api.fetchCore = async (url, init) => {
-        const headers = new Headers(init?.headers)
-        if (guest) headers.set('Cookie', `guest_token=${guest}`)
-        const upstream = await fetchCore(url, { ...init, headers })
+        const target = new URL(url)
+        const legacyLookup = !store.hostname && target.searchParams.has('cart_id')
+        let upstream: Response
+        if (guest) {
+          if (legacyLookup) target.searchParams.delete('cart_id')
+          const headers = new Headers(init?.headers)
+          headers.set('Cookie', `guest_token=${guest}`)
+          upstream = await fetchCore(target.toString(), { ...init, headers, redirect: 'error' })
+        } else {
+          upstream = await fetchCore(url, init)
+        }
         const cookie = upstream.headers.get('set-cookie')
-        if (!guest && upstream.ok && cookie && /^guest_token=[a-f0-9]{32}(?:;|$)/.test(cookie)) {
+        // Core's legacy lookup can return the token of the supplied cart ID.
+        // An ID alone does not establish a browser session.
+        if (!guest && !legacyLookup && upstream.ok && cookie && /^guest_token=[a-f0-9]{32}(?:;|$)/.test(cookie)) {
           res.setHeader('Set-Cookie', cookie)
         }
         return upstream

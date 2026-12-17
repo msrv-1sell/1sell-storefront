@@ -2,6 +2,7 @@ import type { GetServerSideProps } from "next";
 import type { components } from "../lib/generated/core";
 import { PrivacyPolicyLink, SaleTermsConsent, SellerTerms, StoreUnavailable, useStorePolicies } from "../components/SaleTerms";
 import { formatSaleAmount, type SaleTermsState, type StorePolicyProps } from "../lib/sale-terms";
+import { saveCheckoutReceipt } from "../lib/checkout-receipt";
 import { legalMode, storePolicyProps } from "../lib/server/store-legal";
 import { storeSaleTerms } from "../lib/server/sale-terms";
 import {
@@ -368,7 +369,7 @@ function CheckoutForm({ saleTerms, privacyNotice, saas, providers = emptyCheckou
     setError((prev) => (prev && prev.toLowerCase().includes('адрес') ? null : prev));
   }, []);
 
-  async function completeOrder({ payload, seller }: CheckoutSubmission) {
+  async function completeOrder({ payload, seller, buyerToken }: CheckoutSubmission) {
     let acceptedVersion: string | undefined;
     const order = await createOrder(payload, version => { acceptedVersion = version; });
     orderAttempt.current = null;
@@ -386,6 +387,8 @@ function CheckoutForm({ saleTerms, privacyNotice, saas, providers = emptyCheckou
       } catch {
         // The order and its acceptance are already saved on the server.
       }
+    } else if (!saas && !buyerToken) {
+      saveCheckoutReceipt(order.id, order.total);
     }
     try {
       await clear(payload.items);

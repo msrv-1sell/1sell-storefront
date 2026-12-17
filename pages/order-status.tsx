@@ -1,11 +1,12 @@
 import { buyerFetch, useBuyerToken } from '../lib/buyer-session'
+import { readCheckoutReceipt } from '../lib/checkout-receipt'
 import { formatSaleAmount, readAcceptedSaleTermsVersion, readStoredSaleTermsReceipt, type SaleTermsReceipt } from '../lib/sale-terms'
 import { getSession } from '../lib/session'
 import { useEffect, useState } from 'react'
 import Header from '../components/Header'
 
 type Order = { id: string; status?: string; total?: number; saleTermsVersion?: string }
-type Result = { order?: Order; receipt?: SaleTermsReceipt; error?: string }
+type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt>; error?: string }
 type Lookup = { id: string; allowLocalReceipt: boolean; revision: number }
 const TERMINAL_STATUSES = new Set(['paid', 'fulfilled', 'failed', 'cancelled', 'canceled', 'completed'])
 
@@ -16,9 +17,12 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
 
   useEffect(() => {
     const saved = readStoredSaleTermsReceipt(id)
-    if (allowLocalReceipt && !token && saved) {
-      setResult({ receipt: saved })
-      return
+    if (allowLocalReceipt && !token) {
+      const receipt = saved ?? readCheckoutReceipt(id)
+      if (receipt) {
+        setResult({ receipt })
+        return
+      }
     }
 
     const controller = new AbortController()
@@ -66,7 +70,7 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
     <section style={{ padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
       {receipt && <>
         <h2>Заказ №{id} принят</h2>
-        <p>Продавец {receipt.seller}</p>
+        {receipt.seller && <p>Продавец {receipt.seller}</p>}
       </>}
       {order && <>
         {!receipt && <div><strong>#{order.id}</strong></div>}
@@ -102,7 +106,11 @@ export default function OrderStatusPage() {
             setId(event.target.value)
             setLookup(undefined)
           }} />
-          <button onClick={() => setLookup(previous => ({ id, allowLocalReceipt: false, revision: (previous?.revision ?? 0) + 1 }))}
+          <button onClick={() => setLookup(previous => ({
+            id,
+            allowLocalReceipt: Boolean(previous?.id === id && previous.allowLocalReceipt && !token && readCheckoutReceipt(id)),
+            revision: (previous?.revision ?? 0) + 1,
+          }))}
             disabled={!id}>Проверить</button>
           {id && (
             <button onClick={async () => {

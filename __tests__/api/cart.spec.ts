@@ -58,6 +58,34 @@ describe('/api/cart', () => {
     expect(JSON.parse((res as any)._getData())).toEqual({ id: 'srv-cart', items: [], total: 0 });
   });
 
+  it('on-prem сохраняет гостевую cookie Core вместо legacy cart_id', async () => {
+    const cookie = `guest_token=${'a'.repeat(32)}; HttpOnly; Path=/; SameSite=Lax`;
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>();
+    mockFetch.mockResolvedValue(new Response(JSON.stringify({ id: 'guest-cart', items: [] }), {
+      status: 200, headers: { 'set-cookie': cookie, etag: 'W/"1"' },
+    }));
+    await cartHandler(req, res);
+    expect(res.getHeader('Set-Cookie')).toBe(cookie);
+    expect(res.getHeader('ETag')).toBe('W/"1"');
+  });
+
+  it('on-prem с гостевой cookie передаёт условие очистки только для текущей сессии', async () => {
+    const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
+      method: 'DELETE', query: { cart_id: 'other-cart' },
+      headers: { 'x-requested-with': 'storefront', 'if-match': 'W/"2"', 'x-cart-id': 'other-cart' },
+    });
+    req.cookies = { guest_token: 'a'.repeat(32), cart_id: 'other-cart' };
+    mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+    await cartHandler(req, res);
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('http://core-api.test/api/v1/cart');
+    expect(Object.fromEntries(init.headers)).toEqual({
+      accept: 'application/json', cookie: `guest_token=${'a'.repeat(32)}`, 'if-match': 'W/"2"',
+    });
+    expect(init.body).toBeUndefined();
+    expect(res.statusCode).toBe(204);
+  });
+
   it('POST - проксирует Idempotency-Key', async () => {
     const { req, res } = createMocks<NextApiRequest, NextApiResponse>({
       method: 'POST' as RequestMethod,
