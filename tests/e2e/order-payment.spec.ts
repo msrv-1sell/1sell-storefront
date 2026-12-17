@@ -28,7 +28,7 @@ let buyerPaid = false
 let publishedEdition: string | null = null
 let failedDetail = false
 let historyCancelled = false
-let onHistoryRead: ((id: string) => Promise<void>) | undefined
+let onHistoryRead: ((id: string) => Promise<string>) | undefined
 
 test.beforeAll(async () => {
   core = createServer(async (req, res) => {
@@ -68,7 +68,7 @@ test.beforeAll(async () => {
       const authorized = guest ? url.searchParams.get('token') === historyGuest
         : req.headers.authorization === `Bearer ${historyBuyer}`
       const version = historicalOrders[id as keyof typeof historicalOrders]
-      if (req.method === 'GET') await onHistoryRead?.(id)
+      const status = req.method === 'GET' ? await onHistoryRead?.(id) : undefined
       if (!authorized || failedDetail && !cancel) {
         res.setHeader('X-Sale-Terms-Version', encodeURIComponent(editionB))
         return json(authorized ? 503 : 401, {})
@@ -81,7 +81,7 @@ test.beforeAll(async () => {
       if (version) res.setHeader('X-Sale-Terms-Version', encodeURIComponent(version))
       return json(200, {
         ...(guest ? { order_id: id } : { id }),
-        status: historyCancelled ? 'cancelled' : 'new',
+        status: historyCancelled ? 'cancelled' : status ?? 'new',
         saleTermsVersion: 'Недостоверное значение из тела',
       })
     }
@@ -421,10 +421,12 @@ test('order status matches the seller receipt to the edition and ignores a late 
   }, { token: historyBuyer, versionA: editionA })
   await page.clock.install()
   let oldReads = 0
+  let currentReads = 0
   let releasePrevious!: () => void
   const previousRead = new Promise<void>(resolve => { releasePrevious = resolve })
   onHistoryRead = async id => {
     if (id === 'history-a' && ++oldReads === 2) await previousRead
+    return id === 'history-b' && ++currentReads > 1 ? 'processing' : 'new'
   }
   try {
     await page.goto('/order-status?id=history-a')
@@ -442,6 +444,8 @@ test('order status matches the seller receipt to the edition and ignores a late 
     await expect(page.getByText('Продавец Исторический продавец')).toHaveCount(0)
     releasePrevious()
     await page.clock.fastForward(11_000)
+    // The next poll is scheduled only after the current response has been processed.
+    await expect(page.getByText('Статус: processing', { exact: true })).toBeVisible()
     expect(oldReads).toBe(2)
     await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toHaveCount(0)
 
