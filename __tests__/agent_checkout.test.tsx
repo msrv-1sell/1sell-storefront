@@ -7,6 +7,7 @@ import OrderDetailsPage from '../pages/orders/[id]'
 import CheckoutReturn from '../pages/checkout/return'
 import { localReturnPath } from '../lib/buyer-session'
 import { setSession } from '../lib/session'
+import { I18nProvider } from '../lib/i18n'
 
 jest.mock('../components/Header', () => () => null)
 jest.mock('../lib/cart_context', () => ({ useCart: () => ({ add: jest.fn() }) }))
@@ -234,7 +235,7 @@ describe('Покупка через агента', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(200, {
       id: 'order-1', total: 215, currency: 'RUB', payment_status: 'succeeded', items: [],
     }))
-    await act(async () => root.render(<OrderDetailsPage id="order-1" />))
+    await act(async () => root.render(<I18nProvider><OrderDetailsPage id="order-1" /></I18nProvider>))
     expect(fetchMock).toHaveBeenCalledWith('/api/orders/order-1', expect.objectContaining({
       headers: { authorization: `Bearer ${buyer.token}` },
     }))
@@ -255,7 +256,7 @@ describe('Покупка через агента', () => {
         refund_summary: { currency: 'RUB', refunded_amount: '0.00', pending_amount: '100.10' },
       }))
 
-    await act(async () => root.render(<OrderDetailsPage id={orderId} saas />))
+    await act(async () => root.render(<I18nProvider><OrderDetailsPage id={orderId} saas /></I18nProvider>))
     expect(container.textContent).toContain('К оплате 215.00 RUB')
     const pay = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Перейти к оплате')
     expect(pay).toBeDefined()
@@ -285,7 +286,7 @@ describe('Покупка через агента', () => {
     }))
       .mockResolvedValueOnce(jsonResponse(404, {}))
 
-    await act(async () => root.render(<OrderDetailsPage id="legacy-order" saas />))
+    await act(async () => root.render(<I18nProvider><OrderDetailsPage id="legacy-order" saas /></I18nProvider>))
 
     expect(container.textContent).toContain('Статус платежа: succeeded')
     expect(container.textContent).toContain('Возвращено: 250.25 RUB')
@@ -303,7 +304,7 @@ describe('Покупка через агента', () => {
         reservation_state: 'held', next_action: null, refund_summary: confirmedRefund,
       }))
       .mockResolvedValueOnce(jsonResponse(404, { refund_summary: partialRefund }))
-    await act(async () => root.render(<OrderDetailsPage id="web-order" saas />))
+    await act(async () => root.render(<I18nProvider><OrderDetailsPage id="web-order" saas /></I18nProvider>))
     expect(container.textContent?.match(/Возвращено: 350\.35 RUB/g)).toHaveLength(1)
     expect(container.textContent).not.toContain('250.25')
     expect(container.textContent).not.toContain('Возврат в обработке')
@@ -317,7 +318,7 @@ describe('Покупка через агента', () => {
 
   it.each([401, 403, 404, 200])('не показывает чужие суммы из ответа карточки со статусом %i', async status => {
     fetchMock.mockResolvedValueOnce(jsonResponse(status, { id: 'other-order', refund_summary: fullRefund }))
-    await act(async () => root.render(<OrderDetailsPage id="web-order" saas />))
+    await act(async () => root.render(<I18nProvider><OrderDetailsPage id="web-order" saas /></I18nProvider>))
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(container.textContent).not.toContain('Возвращено')
     expect(container.textContent).not.toContain('other-order')
@@ -363,7 +364,7 @@ describe('Покупка через агента', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(200, {
       order_id: 'order-2', payment_status: 'pending', items: [],
     }))
-    await act(async () => root.render(<OrderDetailsPage id="order-2" />))
+    await act(async () => root.render(<I18nProvider><OrderDetailsPage id="order-2" /></I18nProvider>))
     expect(fetchMock).toHaveBeenCalledWith('/api/orders/order-2?token=signed-guest-token', {
       cache: 'no-store', signal: expect.anything(),
     })

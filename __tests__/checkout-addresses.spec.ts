@@ -5,6 +5,7 @@ import { Headers, Response } from 'cross-fetch'
 import { SWRConfig } from 'swr'
 import CheckoutPage from '../pages/checkout'
 import { setSession } from '../lib/session'
+import { I18nProvider } from '../lib/i18n'
 
 const mockPush = jest.fn()
 const mockClear = jest.fn()
@@ -80,7 +81,7 @@ test.each([
   try {
     setSession(choice === 'guest' ? null : { email: 'buyer@example.test', token: 'synthetic-token' })
     await act(async () => root.render(createElement(SWRConfig, { value: { provider: () => new Map() } },
-      createElement(CheckoutPage, { saas: choice !== 'guest' }))))
+      createElement(I18nProvider, { children: createElement(CheckoutPage, { saas: choice !== 'guest' }) }))))
     await act(async () => fill(input('#checkout-name'), 'Тестовый покупатель'))
 
     if (choice === 'guest') {

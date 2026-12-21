@@ -3,6 +3,7 @@ import { withRetry } from './retry-utils';
 import { z } from "zod";
 import fetch from "cross-fetch";
 import { getSession, setSession } from './session'
+import { paymentSettingsConflict } from './on-prem-payment'
 
 import { readProductReviews, type ReviewsResponse } from './product-reviews';
 export { reviewSchema, reviewsResponseSchema, type Review, type ReviewsResponse } from './product-reviews';
@@ -338,7 +339,8 @@ export async function getProductReviews(productId: string, cursor?: string): Pro
 }
 
 export class ApiResponseError extends Error {
-  constructor(public readonly status: number, public readonly code?: 'insufficient_stock') {
+  constructor(public readonly status: number, public readonly code?:
+    'insufficient_stock' | 'manual_payment_settings_changed' | 'manual_payment_method_unavailable') {
     super(`Request failed ${status}`);
   }
 }
@@ -365,7 +367,8 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(
     if (!res.ok) {
       if (checkout && [409, 422].includes(res.status)) {
         const data = await res.json().catch(() => null);
-        if (data?.error === 'insufficient_stock') throw new ApiResponseError(res.status, 'insufficient_stock');
+        const code: unknown = data?.error;
+        if (code === 'insufficient_stock' || paymentSettingsConflict(code)) throw new ApiResponseError(res.status, code);
       }
       throw new ApiResponseError(res.status);
     }

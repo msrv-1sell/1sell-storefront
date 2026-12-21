@@ -13,7 +13,12 @@ import { storeCheckoutProviders } from "../lib/server/checkout-providers";
 import { useShippingQuote } from "../lib/hooks/useShippingQuote";
 import { createStoreApi } from "../lib/server/store-api";
 import { resolveStoreWithCore } from "../lib/server/store-domain";
-import { onPremCheckoutConnection } from "../lib/server/on-prem-checkout";
+import { onPremCheckoutConnection, readOnPremCheckoutOptions } from "../lib/server/on-prem-checkout";
+import {
+  manualPaymentOptionsSchema, paymentSettingsConflict, type OnPremPaymentMethod, type OnPremPaymentOptions,
+} from "../lib/on-prem-payment";
+import { OnPremPaymentChoice } from "../components/OnPremPayment";
+import { useI18n } from "../lib/i18n";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { ApiResponseError, createOrder } from "../lib/api";
 import { useRouter } from "next/router";
@@ -94,11 +99,13 @@ type CheckoutProps = StorePolicyProps & {
   saleTerms?: SaleTermsState;
   saas?: boolean;
   onPremCheckout?: boolean;
+  manualPaymentOptions?: OnPremPaymentOptions | null;
   providers?: CheckoutProviders;
 };
 type Fulfillment = 'delivery' | 'pickup' | 'carrier';
 type OrderPayload = Omit<components['schemas']['OrderCreateRequest'], 'sale_terms_acceptance'> & {
   id: string; sale_terms_acceptance?: { tenantId: string; version: string };
+  payment_method?: OnPremPaymentMethod; payment_settings_version?: number;
 };
 type CheckoutSubmission = {
   payload: OrderPayload;
@@ -120,9 +127,12 @@ export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ re
   const termsRequest = storeSaleTerms(api);
   const providersRequest = legalMode() === 'pilot' ? storeCheckoutProviders(api)
     : termsRequest.then(policy => policy.terms ? storeCheckoutProviders(api) : emptyCheckoutProviders);
-  const [saleTerms, providers] = await Promise.all([termsRequest, providersRequest]);
-  return { props: { saas: Boolean(store.hostname), onPremCheckout: onPremCheckoutConnection(store) !== undefined,
-    saleTerms, providers, ...storePolicyProps(store, saleTerms) } };
+  const connection = onPremCheckoutConnection(store);
+  const [saleTerms, providers, manualPaymentOptions] = await Promise.all([
+    termsRequest, providersRequest, readOnPremCheckoutOptions(connection),
+  ]);
+  return { props: { saas: Boolean(store.hostname), onPremCheckout: connection !== undefined,
+    saleTerms, providers, manualPaymentOptions, ...storePolicyProps(store, saleTerms) } };
 };
 
 export default function CheckoutPage(props: CheckoutProps) {
@@ -155,10 +165,19 @@ export default function CheckoutPage(props: CheckoutProps) {
 
 function CheckoutForm({
   saleTerms, privacyNotice, saas, onPremCheckout = false, providers = emptyCheckoutProviders, onAttempt, onAdmissionDenied,
+  manualPaymentOptions,
 }: CheckoutProps & {
   onAttempt?: (key?: string, uncertain?: boolean) => void;
   onAdmissionDenied?: () => void;
 }) {
+  const { lang } = useI18n();
+  const [paymentOptions, setPaymentOptions] = useState(manualPaymentOptions);
+  const [paymentMethod, setPaymentMethod] = useState<OnPremPaymentMethod | undefined>(() =>
+    manualPaymentOptions?.methods.find(option => option.method === 'on_receipt')?.method ??
+      manualPaymentOptions?.methods[0].method);
+  const [reviewPaymentOptions, setReviewPaymentOptions] = useState(false);
+  const [refreshingPaymentOptions, setRefreshingPaymentOptions] = useState(false);
+  const paymentOptionsRequest = useRef<AbortController | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState<string>();
   const [manualAddress, setManualAddress] = useState(false);
   const [useSavedAddress, setUseSavedAddress] = useState(false);
@@ -194,6 +213,8 @@ function CheckoutForm({
   useEffect(() => () => {
     providerRequest.current?.abort();
     providerRequest.current = null;
+    paymentOptionsRequest.current?.abort();
+    paymentOptionsRequest.current = null;
   }, []);
   const orderAttempt = useRef<string | null>(null);
   const submittingOrder = useRef(false);
@@ -427,7 +448,7 @@ function CheckoutForm({
         // The order and its acceptance are already saved on the server.
       }
     }
-    if (!saas && !buyerToken && (onPremCheckout || !seller || !acceptedVersion)) {
+    if (!saas && !buyerToken && !payload.payment_method && (onPremCheckout || !seller || !acceptedVersion)) {
       const receiptState = cancelled ? 'cancelled' : onPremCheckout && order.status === 'new' ? 'cancellable' : undefined;
       saveCheckoutReceipt(order.id, order.total, receiptState);
     }
@@ -490,8 +511,38 @@ function CheckoutForm({
     if (status === 409 || status === 422) await refreshCheckoutProviders();
   }
 
+  async function refreshPaymentOptions() {
+    if (paymentOptionsRequest.current) return;
+    const request = new AbortController();
+    paymentOptionsRequest.current = request;
+    setRefreshingPaymentOptions(true);
+    setPaymentOptions(null);
+    setPaymentMethod(undefined);
+    setReviewPaymentOptions(true);
+    const timeout = setTimeout(() => request.abort(), 6_000);
+    try {
+      const response = await fetch('/api/checkout/manual-payment-options', { cache: 'no-store', signal: request.signal });
+      if (response.ok && paymentOptionsRequest.current === request) {
+        const options = manualPaymentOptionsSchema.parse(await response.json());
+        if (paymentOptionsRequest.current === request) setPaymentOptions(options);
+      }
+    } catch {
+      // Keep checkout closed until the available methods can be read.
+    } finally {
+      clearTimeout(timeout);
+      if (paymentOptionsRequest.current === request) {
+        paymentOptionsRequest.current = null;
+        setRefreshingPaymentOptions(false);
+      }
+    }
+  }
+
   async function handleSubmissionFailure(error: unknown, sent?: CheckoutSubmission) {
-    if (onPremCheckout && error instanceof ApiResponseError && error.code === 'insufficient_stock') {
+    if (onPremCheckout && error instanceof ApiResponseError && paymentSettingsConflict(error.code)) {
+      setUnconfirmed(undefined);
+      orderAttempt.current = null;
+      await refreshPaymentOptions();
+    } else if (onPremCheckout && error instanceof ApiResponseError && error.code === 'insufficient_stock') {
       setUnconfirmed(undefined);
       orderAttempt.current = null;
       setStockUnavailable(true);
@@ -532,7 +583,8 @@ function CheckoutForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (submittingOrder.current || unconfirmed || acceptedOrder || providerRequest.current) return;
+    if (submittingOrder.current || unconfirmed || acceptedOrder || providerRequest.current || paymentOptionsRequest.current) return;
+    if (onPremCheckout && (!paymentOptions || !paymentMethod)) return;
     setError(null);
     setStockUnavailable(false);
     setRecipientError(undefined);
@@ -644,6 +696,10 @@ function CheckoutForm({
           ? { items: itemsNormalized.map(({ offer_id, qty }) => ({ offer_id, qty })) }
           : { total: totalCalc, items: itemsNormalized }),
       };
+      if (onPremCheckout && paymentOptions && paymentMethod) {
+        orderPayload.payment_method = paymentMethod;
+        orderPayload.payment_settings_version = paymentOptions.version;
+      }
       
       if (fulfillmentMethod) orderPayload.fulfillment_method = fulfillmentMethod;
       if (carrier && quote) {
@@ -1134,6 +1190,20 @@ function CheckoutForm({
           )}</p>}
         {saas && !checkingProviders && currentProviders.payment === 'yookassa-test' &&
           <p>Оплата через ЮKassa в тестовом режиме.</p>}
+        {onPremCheckout && (paymentOptions ? <>
+          {reviewPaymentOptions && <p role="status">{lang === 'ru'
+            ? 'Проверьте способы оплаты и срок резерва, затем выберите способ.'
+            : 'Review the payment methods and reservation periods, then select a method.'}</p>}
+          <OnPremPaymentChoice lang={lang} options={paymentOptions.methods} selected={paymentMethod}
+            onSelect={setPaymentMethod} disabled={loading || !!unconfirmed} />
+        </> : <div>
+          <p role="status">{refreshingPaymentOptions
+            ? (lang === 'ru' ? 'Проверяем способы оплаты…' : 'Checking payment methods…')
+            : (lang === 'ru' ? 'Способы оплаты сейчас недоступны.' : 'Payment methods are currently unavailable.')}</p>
+          {!refreshingPaymentOptions && !unconfirmed && <button type="button" onClick={() => void refreshPaymentOptions()}>
+            {lang === 'ru' ? 'Проверить способы оплаты' : 'Check payment methods'}
+          </button>}
+        </div>)}
         {fulfillmentMethod === 'delivery' && options?.delivery && cart.total != null && Number(options.delivery.fee) > 0 &&
           <p>Итого с доставкой {formatSaleAmount(cart.total + Number(options.delivery.fee))}</p>}
         {terms && <SaleTermsConsent accepted={accepted} onChange={value => setAcceptedTerms(value ? termsKey : undefined)} />}
@@ -1148,6 +1218,7 @@ function CheckoutForm({
             : unconfirmed
             ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
             : <button type="submit" disabled={loading || checkingProviders || !canAct || !termsReady ||
+                (onPremCheckout && (!paymentOptions || !paymentMethod)) ||
                 (carrier && !carrierReady) || (needsAddress && chooseSavedAddress && (showNewAddressForm || addressesLoading))}
               style={{ padding: "8px 12px" }}>
               {loading ? "Отправка..." : "Создать заказ"}

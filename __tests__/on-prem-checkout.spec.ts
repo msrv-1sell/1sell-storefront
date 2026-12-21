@@ -2,6 +2,8 @@ import { createMocks } from 'node-mocks-http'
 import orders from '../pages/api/orders'
 import prepare from '../pages/api/orders/[id]/checkout/session'
 import cancel from '../pages/api/orders/[id]/cancel'
+import manualPayment from '../pages/api/orders/[id]/manual-payment'
+import paymentOptions from '../pages/api/checkout/manual-payment-options'
 import { onPremCheckoutConnection } from '../lib/server/on-prem-checkout'
 
 const originalEnv = process.env
@@ -9,6 +11,12 @@ const id = 'web-test-on-prem'
 const secret = 'a'.repeat(64)
 const headers = { host: 'shop.example.test', 'x-requested-with': 'storefront' }
 const body = { id, items: [{ offer_id: 'sample', qty: 1 }] }
+const snapshot = {
+  method: 'bank_transfer', settings_version: 2, reserve_hours: 72,
+  reserve_until: '2026-12-24T05:10:35.451230+00:00', reservation_state: 'active', status: 'pending',
+  require_confirmation_before_packing: true, amount: '19.99', currency: 'RUB', confirmed_at: null,
+  instructions: 'Synthetic transfer instructions',
+}
 let send: jest.SpiedFunction<typeof fetch>
 
 beforeEach(() => {
@@ -26,6 +34,105 @@ beforeEach(() => {
 afterEach(() => {
   send.mockRestore()
   process.env = originalEnv
+})
+
+test('options carry only available methods and version with server-only credentials and no caching', async () => {
+  const data = { version: 2, methods: [{ method: 'bank_transfer', reserve_hours: 72 }] }
+  send.mockResolvedValueOnce(Response.json({
+    ...data, instructions: secret, owner: 'synthetic', methods: [{ ...data.methods[0], instructions: secret }],
+  }))
+  const { req, res } = createMocks({ method: 'GET', headers: { ...headers, authorization: 'Bearer buyer-token',
+    'x-1sell-checkout-secret': 'client-supplied' } })
+  await paymentOptions(req, res)
+  expect(res.statusCode).toBe(200)
+  expect(res._getJSONData()).toEqual(data)
+  expect(res.getHeader('Cache-Control')).toBe('private, no-store')
+  const [url, init] = send.mock.calls[0]
+  expect(url).toBe('http://core.test/internal/on-prem/checkout-options')
+  expect(init).toMatchObject({ cache: 'no-store', redirect: 'error' })
+  expect(Object.fromEntries(new Headers(init?.headers))).toEqual({
+    accept: 'application/json', 'x-1sell-checkout-secret': secret,
+  })
+
+  for (const invalid of [Response.json({ ...data, methods: [] }), Response.json(data, { status: 404 })]) {
+    send.mockResolvedValueOnce(invalid)
+    const unavailable = createMocks({ method: 'GET', headers })
+    await paymentOptions(unavailable.req, unavailable.res)
+    expect(unavailable.res.statusCode).toBe(503)
+    expect(unavailable.res._getJSONData()).toEqual({ error: 'manual_payment_settings_unavailable' })
+  }
+})
+
+test('on-prem reads forward exactly one verified credential and project the matching result', async () => {
+  const cookies = await guestCookie()
+  const query = { id, token: 'untrusted-query-token' }
+  for (const [authorization, requestCookies, status] of [
+    [undefined, {}, 404], ['Basic invalid', cookies, 401],
+    [undefined, cookies, 200], ['Bearer buyer-token', cookies, 200],
+  ] as const) {
+    const { req, res } = createMocks({ method: 'GET', query,
+      headers: { ...headers, ...(authorization ? { authorization } : {}), 'x-guest-order-session': 'x'.repeat(43) } })
+    req.cookies = requestCookies
+    if (status === 200) send.mockResolvedValueOnce(Response.json({
+      order_id: id, manual_payment: { ...snapshot, buyer_email: 'synthetic' }, secret,
+    }))
+    await manualPayment(req, res)
+    expect(res.statusCode).toBe(status)
+    expect(res.getHeader('Cache-Control')).toBe('private, no-store')
+    if (status === 200) expect(res._getJSONData()).toEqual({ order_id: id, manual_payment: snapshot })
+  }
+  expect(send).toHaveBeenCalledTimes(2)
+  for (const [url, init] of send.mock.calls) {
+    expect(url).toBe(`http://core.test/internal/on-prem/orders/${id}/manual-payment`)
+    expect(new Headers(init?.headers).get('x-1sell-checkout-secret')).toBe(secret)
+  }
+  expect(new Headers(send.mock.calls[0][1]?.headers).get('x-guest-order-session')).toBe(Object.values(cookies)[0])
+  const signed = new Headers(send.mock.calls[1][1]?.headers)
+  expect(signed.get('authorization')).toBe('Bearer buyer-token')
+  expect(signed.has('x-guest-order-session')).toBe(false)
+
+  send.mockResolvedValueOnce(Response.json({ order_id: 'web-foreign', manual_payment: snapshot }))
+  const wrong = createMocks({ method: 'GET', query: { id }, headers: { ...headers, authorization: 'Bearer buyer-token' } })
+  await manualPayment(wrong.req, wrong.res)
+  expect(wrong.res.statusCode).toBe(502)
+  expect(wrong.res._getJSONData()).toEqual({ error: 'manual_payment_unavailable' })
+})
+
+test('forwards only complete valid payment selections and publishes only safe conflict codes', async () => {
+  const request = (payment_method: string, payment_settings_version?: number) => createMocks({
+    method: 'POST', headers: { ...headers, authorization: 'Bearer buyer-token' },
+    body: { ...body, payment_method, payment_settings_version, instructions: 'injected' },
+  })
+  const incomplete = request('bank_transfer')
+  await orders(incomplete.req, incomplete.res)
+  expect(incomplete.res.statusCode).toBe(422)
+  expect(send).not.toHaveBeenCalled()
+
+  const versionConflict = request('bank_transfer', 2)
+  send.mockResolvedValueOnce(Response.json({
+    detail: { code: 'manual_payment_settings_changed', instructions: secret },
+  }, { status: 409 }))
+  await orders(versionConflict.req, versionConflict.res)
+  expect(versionConflict.res._getJSONData()).toEqual({ error: 'manual_payment_settings_changed' })
+  expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({
+    ...body, status: 'new', channel: 'web', payment_method: 'bank_transfer', payment_settings_version: 2,
+  })
+
+  const accepted = request('bank_transfer', 2)
+  send.mockResolvedValueOnce(Response.json({
+    id, status: 'new', total: 19.99, manual_payment: snapshot, guest_email: 'sensitive',
+  }, { status: 201 }))
+  await orders(accepted.req, accepted.res)
+  expect(accepted.res.statusCode).toBe(201)
+  expect(accepted.res._getJSONData()).toEqual({ id, status: 'new', total: 19.99, manual_payment: snapshot })
+})
+
+test.each([paymentOptions, manualPayment])('manual-payment reads are disabled without the on-prem flag', async handler => {
+  delete process.env.ON_PREM_CHECKOUT_ENABLED
+  const { req, res } = createMocks({ method: 'GET', headers, query: { id } })
+  await handler(req, res)
+  expect(res.statusCode).toBe(404)
+  expect(send).not.toHaveBeenCalled()
 })
 
 async function guestCookie() {

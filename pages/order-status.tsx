@@ -1,3 +1,4 @@
+import type { GetServerSideProps } from 'next'
 import { buyerFetch, useBuyerToken } from '../lib/buyer-session'
 import { readCheckoutReceipt, saveCheckoutReceipt } from '../lib/checkout-receipt'
 import { formatSaleAmount, readAcceptedSaleTermsVersion, readStoredSaleTermsReceipt, type SaleTermsReceipt } from '../lib/sale-terms'
@@ -5,6 +6,10 @@ import { getSession } from '../lib/session'
 import { useEffect, useRef, useState } from 'react'
 import Header from '../components/Header'
 import { useI18n } from '../lib/i18n'
+import { OnPremPaymentSummary } from '../components/OnPremPayment'
+import { canCancelManualPayment, readOrderManualPayment, validOnPremOrderId, type OnPremPaymentDetails } from '../lib/on-prem-payment'
+import { onPremCheckoutConnection } from '../lib/server/on-prem-checkout'
+import { resolveStoreWithCore } from '../lib/server/store-domain'
 
 const copy = {
   ru: {
@@ -28,12 +33,17 @@ const copy = {
 }
 
 type Order = { id: string; status?: string; total?: number; saleTermsVersion?: string; paymentConfirmed: boolean }
-type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt> & { cancelled?: true; canCancel?: true }; error?: 'unavailable' | 'failed' }
+type Result = {
+  order?: Order
+  receipt?: Partial<SaleTermsReceipt> & { cancelled?: true; canCancel?: true }
+  manualPayment?: OnPremPaymentDetails
+  error?: 'unavailable' | 'failed'
+}
 type Lookup = { id: string; allowLocalReceipt: boolean; revision: number }
 const TERMINAL_STATUSES = new Set(['paid', 'fulfilled', 'failed', 'cancelled', 'canceled', 'completed'])
 
-function OrderStatusResult({ id, token, allowLocalReceipt }: {
-  id: string; token: string | null; allowLocalReceipt: boolean
+function OrderStatusResult({ id, token, allowLocalReceipt, onPremCheckout }: {
+  id: string; token: string | null; allowLocalReceipt: boolean; onPremCheckout: boolean
 }) {
   const { lang } = useI18n()
   const labels = copy[lang]
@@ -41,29 +51,46 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
   const activeCancel = useRef<AbortController | null>(null)
   const [cancelling, setCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<'unavailable' | 'cancelClosed' | 'cancelFailed'>()
+  const [revision, setRevision] = useState(0)
+  const [accessLost, setAccessLost] = useState(false)
   useEffect(() => () => activeCancel.current?.abort(), [])
 
-  async function cancelGuestOrder() {
-    const local = readCheckoutReceipt(id)
-    if (activeCancel.current || token || getSession()?.token || !local?.canCancel) return
+  async function cancelOrder() {
+    const managed = result?.manualPayment
+    const local = managed ? null : readCheckoutReceipt(id)
+    if (activeCancel.current || (getSession()?.token ?? null) !== token ||
+        (managed ? !canCancelManualPayment(managed) : token !== null || !local?.canCancel)) return
     const controller = new AbortController()
     activeCancel.current = controller
     setCancelling(true)
     setCancelError(undefined)
     try {
-      const response = await fetch(`/api/orders/${encodeURIComponent(id)}/cancel`, {
+      const path = `/api/orders/${encodeURIComponent(id)}/cancel`
+      const options = {
         method: 'POST', headers: { 'x-requested-with': 'storefront' }, cache: 'no-store', signal: controller.signal,
-      })
+      } as const
+      const response = await (token ? buyerFetch(path, token, options) : fetch(path, options))
       if (controller.signal.aborted) return
       if (response.ok) {
         const order = await response.json()
         if (controller.signal.aborted) return
         if (order?.id !== id || order.status !== 'cancelled') throw new Error('Unexpected cancellation result')
-        saveCheckoutReceipt(id, local.total, 'cancelled')
-        setResult(previous => previous?.receipt && { receipt: { ...previous.receipt, cancelled: true, canCancel: undefined } })
+        if (managed) {
+          setResult(undefined)
+          setRevision(previous => previous + 1)
+        } else if (local) {
+          saveCheckoutReceipt(id, local.total, 'cancelled')
+          setResult(previous => previous?.receipt && { receipt: { ...previous.receipt, cancelled: true, canCancel: undefined } })
+        }
       } else if ([401, 403, 404, 409].includes(response.status)) {
-        saveCheckoutReceipt(id, local.total)
-        setResult(previous => previous?.receipt && { receipt: { ...previous.receipt, canCancel: undefined } })
+        if (managed) {
+          setResult(response.status === 409 ? undefined : { error: 'unavailable' })
+          if (response.status === 409) setRevision(previous => previous + 1)
+          else setAccessLost(true)
+        } else if (local) {
+          saveCheckoutReceipt(id, local.total)
+          setResult(previous => previous?.receipt && { receipt: { ...previous.receipt, canCancel: undefined } })
+        }
         setCancelError(response.status === 409 ? 'cancelClosed' : 'unavailable')
       } else {
         setCancelError('cancelFailed')
@@ -79,21 +106,8 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
   }
 
   useEffect(() => {
+    if (accessLost || cancelling) return
     const saved = readStoredSaleTermsReceipt(id)
-    if (allowLocalReceipt && !token) {
-      const local = readCheckoutReceipt(id)
-      const receipt = saved ? { ...saved, canCancel: local?.canCancel, cancelled: local?.cancelled } : local
-      if (receipt) {
-        setResult({ receipt })
-        return
-      }
-    }
-    if (!token) {
-      setResult({ error: 'unavailable' })
-      return
-    }
-    const buyerToken = token
-
     const controller = new AbortController()
     const { signal } = controller
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -101,8 +115,39 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
 
     async function load() {
       try {
+        const managed = onPremCheckout && validOnPremOrderId(id)
+        if (managed) {
+          const result = await readOrderManualPayment(id, token, signal)
+          if (signal.aborted) return
+          if (result.payment) {
+            const manualPayment = result.payment
+            setResult({ manualPayment })
+            polling = manualPayment.status === 'pending' &&
+              ['active', 'consumed'].includes(manualPayment.reservation_state)
+            return
+          }
+          if (polling || result.status !== 404) {
+            polling = false
+            setResult({ error: 'unavailable' })
+            return
+          }
+        }
+        if (allowLocalReceipt && !token) {
+          const local = readCheckoutReceipt(id)
+          // A 049 guest receipt was saved on this browser before manual-payment snapshots existed.
+          const receipt = saved && (!managed || local)
+            ? { ...saved, canCancel: local?.canCancel, cancelled: local?.cancelled } : local
+          if (receipt) {
+            setResult({ receipt })
+            return
+          }
+        }
+        if (!token) {
+          setResult({ error: 'unavailable' })
+          return
+        }
         const path = `/api/orders/${encodeURIComponent(id)}`
-        const response = await buyerFetch(path, buyerToken, { signal })
+        const response = await buyerFetch(path, token, { signal })
         if (signal.aborted) return
         if (!response.ok) {
           if (response.status < 500) polling = false
@@ -130,12 +175,14 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [id, token, allowLocalReceipt])
+  }, [id, token, allowLocalReceipt, onPremCheckout, revision, accessLost, cancelling])
 
   if (!result) return <p>{labels.loading}</p>
-  if (result.error) return <p role="alert" style={{ color: '#b00' }}>{labels[result.error]}</p>
+  if (accessLost || result.error) return <p role="alert" style={{ color: '#b00' }}>
+    {labels[accessLost ? 'unavailable' : result.error!]}
+  </p>
 
-  const { order, receipt } = result
+  const { order, receipt, manualPayment } = result
   const version = order?.saleTermsVersion ?? receipt?.version
   return (
     <section style={{ overflowWrap: 'anywhere', padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
@@ -149,18 +196,26 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
         <div>{labels.total}: {order.total ?? '—'}</div>
         {order.paymentConfirmed && <p role="status">{labels.paid}</p>}
       </>}
+      {manualPayment && <>
+        <h2>{labels.order}<bdi style={{ marginInlineStart: '0.2em' }}>{id}</bdi>{manualPayment.reservation_state !== 'expired' &&
+          (' ' + (manualPayment.reservation_state === 'released' ? labels.cancelled : labels.accepted))}</h2>
+        <p>{labels.total} {manualPayment.amount} {manualPayment.currency}</p>
+        <OnPremPaymentSummary details={manualPayment} lang={lang} />
+      </>}
       {!order && receipt?.total !== undefined && <p>{labels.total} {lang === 'ru'
         ? formatSaleAmount(receipt.total)
         : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'RUB' }).format(receipt.total)}</p>}
       {version && <p>{labels.terms} {version}</p>}
-      {!token && receipt?.canCancel && !receipt.cancelled && <button type="button" disabled={cancelling}
-        onClick={() => void cancelGuestOrder()}>{cancelling ? labels.cancelling : labels.cancel}</button>}
+      {(manualPayment ? canCancelManualPayment(manualPayment) : !token && receipt?.canCancel && !receipt.cancelled) &&
+        <button type="button" disabled={cancelling} onClick={() => void cancelOrder()}>
+          {cancelling ? labels.cancelling : labels.cancel}
+        </button>}
       {cancelError && <p role="alert" style={{ color: '#b00' }}>{labels[cancelError]}</p>}
     </section>
   )
 }
 
-export default function OrderStatusPage() {
+export default function OrderStatusPage({ onPremCheckout = false }: { onPremCheckout?: boolean }) {
   const { lang } = useI18n()
   const labels = copy[lang]
   const [id, setId] = useState('')
@@ -205,8 +260,15 @@ export default function OrderStatusPage() {
         </div>
         {lookup && token !== undefined &&
           <OrderStatusResult key={JSON.stringify([lookup.id, token, lookup.revision])}
-            id={lookup.id} token={token} allowLocalReceipt={lookup.allowLocalReceipt} />}
+            id={lookup.id} token={token} allowLocalReceipt={lookup.allowLocalReceipt} onPremCheckout={onPremCheckout} />}
       </div>
     </>
   )
+}
+
+export const getServerSideProps: GetServerSideProps<{ onPremCheckout: boolean }> = async ({ req, res }) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host)
+  if (!store) return { notFound: true }
+  return { props: { onPremCheckout: onPremCheckoutConnection(store) !== undefined } }
 }

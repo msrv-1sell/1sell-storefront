@@ -27,8 +27,8 @@ export default withStore(async (req, res, store) => {
     ["recipient_name", "recipient_phone", "recipient_address"].some(field => Object.prototype.hasOwnProperty.call(req.body, field));
   let body = req.body;
   if (req.method === "POST") {
-    const { sale_terms_acceptance: acceptance, ...order } = req.body || {};
-    body = order;
+    const { sale_terms_acceptance: acceptance, payment_method, payment_settings_version, ...order } = req.body || {};
+    body = onPremCheckout ? { ...order, payment_method, payment_settings_version } : order;
     if (typeof order.id === "string" && order.id && order.id.length <= 64) {
       headers["idempotency-key"] = order.id;
     }
@@ -49,7 +49,7 @@ export default withStore(async (req, res, store) => {
         return res.status(409).json({ error: "Подтвердите действующую версию условий продажи" });
       }
       // Core can validate the original acceptance when this request replays an existing order.
-      body = { ...order, sale_terms_acceptance: { version } };
+      body = { ...body, sale_terms_acceptance: { version } };
       if (!store.hostname) headers["x-tenant-id"] = store.tenantId;
       if (req.headers.authorization) headers.authorization = req.headers.authorization;
     }

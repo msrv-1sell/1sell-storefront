@@ -9,6 +9,10 @@ import { readAcceptedSaleTermsVersion } from '../../lib/sale-terms'
 import { validOrderId } from '../../lib/server/guest-order-session'
 import { resolveStoreWithCore } from '../../lib/server/store-domain'
 import { legalMode } from '../../lib/server/store-legal'
+import { onPremCheckoutConnection } from '../../lib/server/on-prem-checkout'
+import { OnPremPaymentSummary } from '../../components/OnPremPayment'
+import { canCancelManualPayment, readOrderManualPayment, validOnPremOrderId, type OnPremPaymentDetails } from '../../lib/on-prem-payment'
+import { useI18n } from '../../lib/i18n'
 
 type Order = {
   id: string
@@ -22,7 +26,7 @@ type Order = {
   saleTermsVersion?: string
 }
 
-type Props = { id: string; saas?: boolean; orderHistoryOnly?: boolean }
+type Props = { id: string; saas?: boolean; orderHistoryOnly?: boolean; onPremCheckout?: boolean }
 
 async function readOrder(response: Response, orderId: string): Promise<Order> {
   const data = await response.json()
@@ -31,12 +35,36 @@ async function readOrder(response: Response, orderId: string): Promise<Order> {
   return { ...data, id, saleTermsVersion: readAcceptedSaleTermsVersion(response.headers) }
 }
 
-function OrderDetails({ order, token, saas }: { order: Order; token: string | null; saas: boolean }) {
+function OrderDetails({ order, token, saas, onPremCheckout }: {
+  order: Order; token: string | null; saas: boolean; onPremCheckout: boolean
+}) {
   const { add } = useCart()
+  const { lang } = useI18n()
   const [currentOrder, setCurrentOrder] = useState(order)
   const [isCancelling, setIsCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<string | null>(null)
   const [cancelMessage, setCancelMessage] = useState<string | null>(null)
+  const [manualPayment, setManualPayment] = useState<OnPremPaymentDetails>()
+  const [manualStatus, setManualStatus] = useState<number>()
+  const [accessLost, setAccessLost] = useState(false)
+  const managed = onPremCheckout && !!token && validOnPremOrderId(order.id)
+
+  useEffect(() => {
+    if (!managed || !token || isCancelling || accessLost) return
+    const controller = new AbortController()
+    const { signal } = controller
+    readOrderManualPayment(order.id, token, signal).then(result => {
+      if (signal.aborted) return
+      setManualPayment(result.payment)
+      setManualStatus(result.status)
+    }).catch(() => {
+      if (!signal.aborted) {
+        setManualPayment(undefined)
+        setManualStatus(502)
+      }
+    })
+    return () => controller.abort()
+  }, [managed, token, order.id, isCancelling, accessLost])
 
   const items = currentOrder?.items || []
 
@@ -47,6 +75,8 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
     setIsCancelling(true)
     setCancelError(null)
     setCancelMessage(null)
+    setManualPayment(undefined)
+    setManualStatus(undefined)
 
     try {
       const cancelResponse = await buyerFetch(`/api/orders/${encodeURIComponent(baseOrder.id)}/cancel`, token, { method: 'POST' })
@@ -64,6 +94,7 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
       if (!cancelResponse.ok) {
         if ([401, 403, 404].includes(cancelResponse.status)) {
           setCurrentOrder({ ...baseOrder, saleTermsVersion: undefined })
+          if (managed) setAccessLost(true)
         }
         const message = cancelPayload?.message || cancelPayload?.error || 'Не удалось отменить заказ.'
         throw new Error(String(message))
@@ -93,7 +124,7 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
     } finally {
       setIsCancelling(false)
     }
-  }, [currentOrder, token])
+  }, [currentOrder, token, managed])
 
   const paymentSummary = <>
     <p>Статус платежа: {currentOrder.payment_status ?? '—'}</p>
@@ -108,14 +139,16 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
       <div style={{ marginBottom: 12, color: '#555' }}>Статус: {currentOrder.status || '—'}; Сумма: {currentOrder.total ?? '—'} {currentOrder.currency}</div>
       {currentOrder.saleTermsVersion &&
         <p style={{ overflowWrap: 'anywhere' }}>Принята версия условий {currentOrder.saleTermsVersion}</p>}
-      {saas && token
+      {manualPayment ? <OnPremPaymentSummary details={manualPayment} lang={lang} /> : saas && token
         ? <OrderPayment
           key={currentOrder.status}
           orderId={currentOrder.id}
           notFoundFallback={paymentSummary}
           disabled={isCancelling}
         />
-        : paymentSummary}
+        : (!managed || manualStatus === 404) && paymentSummary}
+      {managed && manualStatus === 502 && <p role="status">{lang === 'ru'
+        ? 'Сведения об оплате сейчас недоступны.' : 'Payment details are currently unavailable.'}</p>}
       {cancelMessage && (
         <div style={{ marginBottom: 8, color: '#1a7f37' }}>{cancelMessage}</div>
       )}
@@ -123,7 +156,9 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
         <div style={{ marginBottom: 8, color: '#b42318' }}>{cancelError}</div>
       )}
       <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-        {token && (!saas || currentOrder.status === 'new') && <button onClick={handleCancel} disabled={isCancelling}>
+        {token && (managed
+          ? currentOrder.status === 'new' && (manualPayment ? canCancelManualPayment(manualPayment) : manualStatus === 404)
+          : !saas || currentOrder.status === 'new') && <button onClick={handleCancel} disabled={isCancelling}>
           {isCancelling ? 'Отмена…' : 'Отменить'}
         </button>}
         <button onClick={() => {
@@ -148,8 +183,8 @@ function OrderDetails({ order, token, saas }: { order: Order; token: string | nu
   )
 }
 
-function LoadOrder({ id, token, guestToken, login, saas }: {
-  id: string; token: string | null; guestToken?: string; login: string; saas: boolean
+function LoadOrder({ id, token, guestToken, login, saas, onPremCheckout = false }: {
+  id: string; token: string | null; guestToken?: string; login: string; saas: boolean; onPremCheckout?: boolean
 }) {
   const [order, setOrder] = useState<Order>()
   const [status, setStatus] = useState<number>()
@@ -177,14 +212,14 @@ function LoadOrder({ id, token, guestToken, login, saas }: {
     return () => controller.abort()
   }, [id, token, guestToken])
 
-  if (order) return <OrderDetails order={order} token={token} saas={saas} />
+  if (order) return <OrderDetails order={order} token={token} saas={saas} onPremCheckout={onPremCheckout} />
   if (status === 401 && !guestToken) return <p>Сессия истекла. <a href={login}>Войдите снова</a>.</p>
   if (status === 401 || status === 403 || status === 404) return <p>Заказ недоступен.</p>
   if (status) return <p>Не удалось загрузить заказ.</p>
   return <p>Загружаем заказ…</p>
 }
 
-export default function OrderDetailsPage({ id, saas = false, orderHistoryOnly = false }: Props) {
+export default function OrderDetailsPage({ id, saas = false, orderHistoryOnly = false, onPremCheckout = false }: Props) {
   const router = useRouter()
   const token = useBuyerToken()
   const guestToken = router.query.token
@@ -196,7 +231,8 @@ export default function OrderDetailsPage({ id, saas = false, orderHistoryOnly = 
   }
   if (token === undefined) return <p>Загружаем заказ…</p>
   if (token === null) return <p><a href={login}>Войдите</a>, чтобы открыть заказ.</p>
-  return <LoadOrder key={JSON.stringify([id, token])} id={id} token={token} login={login} saas={saas} />
+  return <LoadOrder key={JSON.stringify([id, token])} id={id} token={token} login={login}
+    saas={saas} onPremCheckout={onPremCheckout} />
 }
 
 export const getServerSideProps: GetServerSideProps<Props> = async ({ params, query, req, res }) => {
@@ -210,5 +246,6 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({ params, qu
     return { redirect: { destination: validOrderId(id) ? `/orders/${id}` : '/account', permanent: false } }
   }
   return { props: { id, saas: Boolean(store.hostname) && validOrderId(id),
+    onPremCheckout: onPremCheckoutConnection(store) !== undefined,
     orderHistoryOnly: legalMode() === 'required' && Boolean(store.hostname) } }
 }

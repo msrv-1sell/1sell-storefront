@@ -21,7 +21,28 @@ let protectedStatus = 'new'
 let rejectStock = false
 let rejectGuestCancel = false
 let guestCancelCalls = 0
+const instructions = 'Синтетическое назначение перевода'
+const originalDeadline = '2026-12-24T05:10:35.451230+00:00'
+let optionsVersion = 1
+let optionsUnavailable = false
+let allowTransfer = false
+let packed = false
+let confirmed = false
 const protectedCalls: { key: string | undefined; session: string | undefined; buyer: string | undefined; payload: Record<string, unknown> }[] = []
+const acceptedCalls = new Map<string, typeof protectedCalls[number]>()
+
+function paymentFor(call: typeof protectedCalls[number]) {
+  const transfer = call.payload.payment_method === 'bank_transfer'
+  return {
+    method: call.payload.payment_method, settings_version: call.payload.payment_settings_version,
+    reserve_hours: transfer ? 72 : 24, reserve_until: originalDeadline,
+    reservation_state: protectedStatus === 'cancelled' ? 'expired' : protectedStatus === 'released' ? 'released'
+      : packed ? 'consumed' : 'active',
+    status: confirmed ? 'confirmed' : 'pending', require_confirmation_before_packing: transfer,
+    amount: '250.00', currency: 'RUB', confirmed_at: confirmed ? '2026-12-21T05:10:35+00:00' : null,
+    instructions: transfer ? instructions : null,
+  }
+}
 
 const core = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://core.test')
@@ -33,17 +54,37 @@ const core = createServer(async (req, res) => {
     return JSON.parse(data)
   }
   switch (url.pathname) {
+    case '/internal/on-prem/checkout-options':
+      if (req.method !== 'GET' || req.headers['x-1sell-checkout-secret'] !== checkoutSecret) return json(404, {})
+      if (optionsUnavailable) return json(503, {})
+      return json(200, {
+        version: optionsVersion,
+        methods: [
+          { method: 'on_receipt', reserve_hours: 24 },
+          ...(allowTransfer ? [{ method: 'bank_transfer', reserve_hours: 72 }] : []),
+        ],
+      })
     case '/internal/on-prem/checkout': {
       if (req.method !== 'POST' || req.headers['x-1sell-checkout-secret'] !== checkoutSecret) return json(404, {})
       const payload = await body()
       const key = req.headers['idempotency-key']
       const session = req.headers['x-guest-order-session']
       const buyer = req.headers.authorization
-      protectedCalls.push({ key: String(key ?? ''), session: session?.toString(), buyer, payload })
+      const call = { key: String(key ?? ''), session: session?.toString(), buyer, payload }
+      protectedCalls.push(call)
       if (key !== payload.id || (buyer ? Boolean(session) : !/^[\w-]{43}$/.test(String(session)))) return json(422, {})
       if (buyer && buyer !== 'Bearer valid-protected-buyer') return json(401, {})
+      const existing = acceptedCalls.get(call.key)
+      if (existing && JSON.stringify(call) !== JSON.stringify(existing)) return json(409, { detail: { code: 'on_prem_checkout_conflict' } })
+      if (!existing && optionsVersion !== payload.payment_settings_version) {
+        return json(409, { detail: { code: 'manual_payment_settings_changed' } })
+      }
+      if (!existing && payload.payment_method === 'bank_transfer' && !allowTransfer) {
+        return json(409, { detail: { code: 'manual_payment_method_unavailable' } })
+      }
       if (rejectStock) return json(422, { error: { code: 'insufficient_stock' } })
-      return json(201, { id: payload.id, status: protectedStatus, channel: 'web', total: 250 })
+      acceptedCalls.set(call.key, call)
+      return json(201, { id: payload.id, status: protectedStatus, channel: 'web', total: 250, manual_payment: paymentFor(call) })
     }
     case '/api/v1/meta/appearance': return json(200, { version: null, settings: null })
     case '/api/v1/meta/sale-terms': return json(200, { tenant_id: 'default', version: null, document_url: null })
@@ -92,12 +133,24 @@ const core = createServer(async (req, res) => {
       return json(201, { id: orderId, status: 'new', total: offer.price, client_secret: legacySecret })
     }
     default:
+      if (url.pathname.startsWith('/internal/on-prem/orders/')) {
+        const id = /^\/internal\/on-prem\/orders\/(web-[^/]+)\/manual-payment$/.exec(url.pathname)?.[1]
+        const order = id && acceptedCalls.get(id)
+        if (req.method !== 'GET' || req.headers['x-1sell-checkout-secret'] !== checkoutSecret || !order ||
+            order.buyer !== req.headers.authorization || order.session !== req.headers['x-guest-order-session']) return json(404, {})
+        return json(200, { order_id: id, manual_payment: paymentFor(order) })
+      }
       if (url.pathname.endsWith('/cancel') && req.method === 'POST') {
         const id = /^\/api\/v1\/orders\/(web-[^/]+)\/cancel$/.exec(url.pathname)?.[1]
         const guest = protectedCalls.find(call => call.key === id && !!call.session)
         if (!guest || req.headers['x-guest-order-session'] !== guest.session || req.headers.authorization) return json(404, {})
         guestCancelCalls++
-        return rejectGuestCancel ? json(409, {}) : json(200, { id, status: 'cancelled' })
+        if (rejectGuestCancel || confirmed) {
+          packed = true
+          return json(409, {})
+        }
+        protectedStatus = 'released'
+        return json(200, { id, status: 'cancelled' })
       }
       if (url.pathname.startsWith('/api/v1/payments/')) {
         legacyPaymentCalls++
@@ -105,6 +158,11 @@ const core = createServer(async (req, res) => {
       }
       if (url.pathname.startsWith('/api/v1/orders/')) {
         orderReads++
+        const id = url.pathname.split('/').at(-1)
+        const order = id && acceptedCalls.get(id)
+        if (order && order.buyer && req.headers.authorization === order.buyer) {
+          return json(200, { id, status: packed ? 'packed' : 'new', total: 250 })
+        }
         if (req.headers.authorization === 'Bearer synthetic-order-owner') {
           if (url.pathname === '/api/v1/orders/' + buyerPaymentOrder) {
             return json(200, { id: buyerPaymentOrder, status: 'paid', payment_status: 'succeeded', total: 250 })
@@ -161,6 +219,12 @@ test.beforeEach(() => {
   rejectStock = false
   rejectGuestCancel = false
   guestCancelCalls = 0
+  optionsVersion = 1
+  optionsUnavailable = false
+  allowTransfer = false
+  packed = false
+  confirmed = false
+  acceptedCalls.clear()
 })
 
 test('on-prem принимает заказ, очищает свою корзину и показывает квитанцию только в исходной вкладке', async ({ page, context, request }) => {
@@ -353,6 +417,7 @@ test.describe('protected on-prem checkout', () => {
     expect(await page.content()).not.toContain(checkoutSecret)
 
     protectedStatus = 'cancelled'
+    optionsVersion = 2
     await page.getByRole('button', { name: 'Проверить отправку заказа' }).click()
     await expect(page.getByRole('heading', { name: 'Заказ отменён', exact: true })).toBeVisible()
     await expect(page.getByText(/^Корзина сохранена/)).toBeVisible()
@@ -360,7 +425,8 @@ test.describe('protected on-prem checkout', () => {
     expect(protectedCalls).toEqual([first, first])
     expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([offer])
     await page.getByRole('link', { name: 'Открыть заказ' }).click()
-    await expect(page.getByRole('heading', { name: `Заказ №${first.key} отменён` })).toBeVisible()
+    await expect(page.getByRole('heading', { name: `Заказ №${first.key}` })).toBeVisible()
+    await expect(page.getByText('Срок резерва истёк', { exact: true })).toBeVisible()
     await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
   })
 
@@ -410,6 +476,96 @@ test.describe('protected on-prem checkout', () => {
     expect(protectedCalls[1].payload).not.toHaveProperty('shipping')
     expect(protectedCalls[1].session).toBeUndefined()
     expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([])
+  })
+
+  for (const width of [390, 1440]) {
+    test(`reviews changed methods and protects the transfer receipt at ${width}px`, async ({ page, context, browser }) => {
+      await page.setViewportSize({ width, height: 900 })
+      expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
+      await page.goto(origin + '/checkout?paid=1')
+      await page.getByRole('radio', { name: /При получении/ }).isChecked().then(value => expect(value).toBe(true))
+      await expect(page.getByText('Срок резерва — 24 ч', { exact: true })).toBeVisible()
+      await expect(page.getByRole('radio', { name: /Перевод по реквизитам/ })).toHaveCount(0)
+      await page.getByRole('radio', { name: 'Самовывоз' }).check()
+      await page.locator('#checkout-name').fill('Учебный гость')
+      await page.locator('#checkout-email').fill('guest@example.test')
+      const create = page.getByRole('button', { name: 'Создать заказ', exact: true })
+      optionsVersion = 2
+      allowTransfer = true
+      optionsUnavailable = true
+      expect((await createProtectedOrder(page)).status()).toBe(409)
+      await expect(page.getByText('Способы оплаты сейчас недоступны.')).toBeVisible()
+      await expect(create).toBeDisabled()
+      expect(acceptedCalls.size).toBe(0)
+      expect(protectedCalls).toHaveLength(1)
+
+      optionsUnavailable = false
+      await page.getByRole('button', { name: 'Проверить способы оплаты' }).click()
+      await expect(page.getByText('Проверьте способы оплаты и срок резерва', { exact: false })).toBeVisible()
+      await expect(create).toBeDisabled()
+      await expect(page.locator('#checkout-name')).toHaveValue('Учебный гость')
+      await expect(page.locator('#checkout-email')).toHaveValue('guest@example.test')
+      await expect(page.locator('.checkout-item-row')).toContainText(offer.title)
+      await expect(page.locator('body')).not.toContainText(instructions)
+      await page.getByRole('radio', { name: /Перевод по реквизитам/ }).check()
+      await expect(page.getByText('Срок резерва — 72 ч', { exact: true })).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+
+      const response = await createProtectedOrder(page)
+      expect(response.status()).toBe(201)
+      expect(protectedCalls).toHaveLength(2)
+      expect(protectedCalls[1].key).not.toBe(protectedCalls[0].key)
+      expect(protectedCalls[1].payload).toMatchObject({ payment_method: 'bank_transfer', payment_settings_version: 2 })
+      const { id } = await response.json()
+      await expect(page).toHaveURL(/\/order-status\?id=/)
+      const deadline = page.locator('time')
+      await expect(deadline).toHaveAttribute('datetime', originalDeadline)
+      await expect(page.getByText(instructions)).toBeVisible()
+      await expect(page.getByText('Оплата не подтверждена')).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+      expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(instructions)
+      expect(page.url()).not.toContain(instructions)
+
+      const sameBrowser = await context.newPage()
+      await sameBrowser.goto(page.url())
+      await expect(sameBrowser.getByText(instructions)).toBeVisible()
+      const outsider = await browser.newPage()
+      await outsider.goto(page.url() + '&paid=1')
+      await expect(outsider.getByText('Заказ недоступен.')).toBeVisible()
+      await expect(outsider.getByText(instructions)).toHaveCount(0)
+      await expect(outsider.getByText('Оплата подтверждена продавцом')).toHaveCount(0)
+      await outsider.close()
+
+      confirmed = true
+      await page.getByRole('button', { name: 'Проверить', exact: true }).click()
+      await expect(page.getByText('Оплата подтверждена продавцом')).toBeVisible()
+      await expect(page.getByText(instructions)).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Отменить заказ' })).toHaveCount(0)
+      expect(acceptedCalls.size).toBe(1)
+    })
+  }
+
+  test('an authenticated order card shows its current payment details and drops them after a buyer change', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('sf_session_v1', JSON.stringify({
+      token: 'valid-protected-buyer', email: 'buyer@example.test',
+    })))
+    allowTransfer = true
+    expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
+    await page.goto(origin + '/checkout')
+    await page.getByRole('radio', { name: 'Самовывоз' }).check()
+    await page.locator('#checkout-name').fill('Учебный покупатель')
+    await page.getByRole('radio', { name: /Перевод по реквизитам/ }).check()
+    const response = await createProtectedOrder(page)
+    expect(response.status()).toBe(201)
+    const { id } = await response.json()
+    await page.goto(origin + '/orders/' + id)
+    await expect(page.getByText(instructions)).toBeVisible()
+    await page.evaluate(() => {
+      localStorage.setItem('sf_session_v1', JSON.stringify({ token: 'different-buyer' }))
+      dispatchEvent(new StorageEvent('storage', { key: 'sf_session_v1' }))
+    })
+    await expect(page.getByText(instructions)).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Заказ #' + id })).toHaveCount(0)
   })
 
   for (const packed of [false, true]) {
