@@ -1,5 +1,27 @@
 import { expect, test } from '@playwright/test'
 
+for (const width of [390, 1440]) {
+  test(`поиск каталога показывает квадратное фото целиком на ${width}px`, async ({ page }) => {
+    const photo = '/media/catalog-square.svg'
+    const product = { id: 'catalog-square', title: 'Городской рюкзак', primary_image_url: photo }
+    await page.setViewportSize({ width, height: 900 })
+    await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
+    await page.route('**/api/catalog/products?**', route => route.fulfill({ json: { items: [product], total: 1 } }))
+    await page.route('**' + photo, route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="960"><rect width="960" height="960" fill="#204060"/><path d="M0 4h960M0 956h960" stroke="#fbbf24" stroke-width="8"/></svg>',
+    }))
+    await page.goto('/catalog?' + new URLSearchParams({ q: product.title }))
+    const card = page.getByRole('link', { name: product.title, exact: true })
+    const frame = card.locator('.catalog-product-media')
+    const image = frame.locator('img')
+    await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(960)
+    await expect(image).toHaveCSS('object-fit', 'contain')
+    expect(await image.boundingBox()).toEqual(await frame.boundingBox())
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  })
+}
+
 test('выбор варианта сохраняет доступный SKU, если у первого SKU закончился остаток', async ({ page }) => {
   const product = { id: 'grouped-product', title: 'Тестовый товар с вариантами' }
   const attributes = { color: 'Синий', size: 'M' }

@@ -89,6 +89,12 @@ label { display: inline-block; margin-bottom: 4px; color: var(--sf-muted); }
 .catalog-product-link:hover { text-decoration: none; }
 .catalog-product-link:focus-visible { outline: 2px solid #111827; outline-offset: 4px; }
 .catalog-product-media { height: 180px; margin-bottom: 12px; }
+.catalog-page:not(.editorial-catalog, .home-catalog *) .catalog-product-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain !important; /* Override the shared image's inline fit. */
+}
 .catalog-product-title { font-weight: 600; margin-bottom: 6px; font-size: 16px; line-height: 1.4; }
 .catalog-product-brand { color: #6b7280; font-size: 14px; margin-bottom: 4px; }
 .catalog-product-category { color: #9ca3af; font-size: 12px; margin-bottom: 8px; }
