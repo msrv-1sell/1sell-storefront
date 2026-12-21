@@ -235,7 +235,7 @@ test('on-prem replays the original order key and payload after a committed respo
     await route.abort()
   }, { times: 1 })
   await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('Не оформляйте новый заказ до проверки.')
+  await expect(page.locator('.checkout').getByRole('alert')).toContainText('Не оформляйте новый заказ до проверки.')
   await expect(page.getByRole('button', { name: 'Создать заказ', exact: true })).toHaveCount(0)
   const firstKey = orderId
   expect(checkoutKeys).toEqual([firstKey])
