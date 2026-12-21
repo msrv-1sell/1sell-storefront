@@ -14,6 +14,7 @@ export const productSchema = z.object({
   id: z.string().optional(),
   external_id: z.string().nullish(),
   title: z.string(),
+  published_reviews: z.enum(['shop', 'on_prem']).optional().catch(undefined),
   description: z.string().nullish(),
   description_html: z.string().nullish(),
   description_md: z.string().nullish(),
@@ -70,7 +71,7 @@ export const offerSchema = z.object({
 export type Offer = z.infer<typeof offerSchema>;
 
 const publicOffers = z.array(offerSchema.strip());
-export const publicProductDetailSchema = productSchema.strip().extend({ offers: publicOffers.optional() });
+export const publicProductDetailSchema = productSchema.omit({ published_reviews: true }).strip().extend({ offers: publicOffers.optional() });
 export const publicOffersResponseSchema = z.union([
   publicOffers,
   z.object({

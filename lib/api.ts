@@ -4,6 +4,9 @@ import { z } from "zod";
 import fetch from "cross-fetch";
 import { getSession, setSession } from './session'
 
+import { readProductReviews, type ReviewsResponse } from './product-reviews';
+export { reviewSchema, reviewsResponseSchema, type Review, type ReviewsResponse } from './product-reviews';
+
 import { offerSchema, productSchema, type Offer, type Product } from './catalog-data';
 export { offerSchema, productSchema, type GalleryMedia, type Offer, type Product } from './catalog-data';
 
@@ -22,32 +25,6 @@ export type Order = z.infer<typeof orderSchema>;
 export function canOrderOffer(offer: Pick<Offer, 'in_stock' | 'available_quantity'>, quantity = 1): boolean {
   return offer.in_stock !== false && (offer.available_quantity === undefined || offer.available_quantity >= quantity);
 }
-
-// Схемы для отзывов согласно контракту 0.1.28
-export const reviewSchema = z.object({
-  id: z.string(),
-  product_id: z.string(),
-  user_id: z.string().optional(),
-  user_name: z.string().optional(),
-  rating: z.number().min(1).max(5),
-  title: z.string().optional(),
-  content: z.string().optional(),
-  created_at: z.string(),
-  updated_at: z.string().optional(),
-  verified: z.boolean().optional(),
-});
-
-export const reviewsResponseSchema = z.object({
-  reviews: z.array(reviewSchema),
-  pagination: z.object({
-    cursor: z.string().optional(),
-    has_more: z.boolean(),
-    total: z.number().optional(),
-  }),
-});
-
-export type Review = z.infer<typeof reviewSchema>;
-export type ReviewsResponse = z.infer<typeof reviewsResponseSchema>;
 
 // Схемы для фасетов (контракт 0.1.25)
 export const facetBucketSchema = z.object({
@@ -349,50 +326,15 @@ export async function getProductOffers(productId: string): Promise<Offer[]> {
   return withRetry(fetchOffers, { maxRetries: 3 });
 }
 
-export async function getProductReviews(productId: string, cursor?: string, fresh = false): Promise<ReviewsResponse> {
-  const key = fresh ? null : cacheKey(`/catalog/products/${productId}/reviews`, { cursor });
-  const cached = key ? pdpCache.get(key) : undefined;
-  
-  // Проверяем кэш
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-    return cached.data;
-  }
-  
-  const fetchReviews = async () => {
-    const params: Record<string, string> = {};
-    if (cursor) {
-      params.cursor = cursor;
-    }
-    
-    const data = await getJson<unknown>(`/catalog/products/${productId}/reviews`, params, fresh);
-    
-    const parsed = reviewsResponseSchema.safeParse(data);
-    if (!parsed.success) {
-      console.error("Invalid Reviews payload:", parsed.error);
-      throw new Error("Invalid Reviews payload");
-    }
-    
-    return parsed.data;
-  };
-  
-  try {
-    const reviews = await withRetry(fetchReviews, { maxRetries: 3 });
-    
-    // Кэшируем результат
-    if (key) pdpCache.set(key, {
-      data: reviews,
-      timestamp: Date.now()
-    });
-    
-    return reviews;
-  } catch (error) {
-    // Если есть кэшированная версия, используем её даже если она устарела
-    if (cached) {
-      console.warn('Using stale cached reviews due to fetch error:', error);
-      return cached.data;
-    }
-    throw error;
-  }
+export async function getProductReviews(productId: string, cursor?: string): Promise<ReviewsResponse> {
+  const path = `/api/catalog/products/${encodeURIComponent(productId)}/reviews`;
+  const url = new URL(path, window.location.origin);
+  if (cursor) url.searchParams.set('cursor', cursor);
+  const response = await fetch(url.toString(), {
+    cache: 'no-store', credentials: 'omit', headers: { accept: 'application/json' },
+  });
+  if (!response.ok) throw new Error('Reviews unavailable');
+  return readProductReviews(await response.json(), productId);
 }
 
 export class ApiResponseError extends Error {

@@ -1,191 +1,100 @@
-import React, { useState, useCallback } from 'react';
-import useSWRInfinite from 'swr/infinite';
-import { getProductReviews, Review, ReviewsResponse } from '../lib/api';
-import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms';
+import { useState } from 'react'
+import { SWRConfig } from 'swr'
+import useSWRInfinite from 'swr/infinite'
+import { getProductReviews, type Review, type ReviewsResponse } from '../lib/api'
+import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms'
 
-interface ReviewsSectionProps {
-  productId: string;
+type ReviewsSectionProps = {
+  productId: string
+  source?: 'shop' | 'on_prem'
 }
 
-const ReviewsSection: React.FC<ReviewsSectionProps> = ({ productId }) => {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const { legal, pending, privacy } = useStorePolicies();
-  const mayRead = !pending && legal?.collectionAllowed !== false;
-  const reviewsKey = (index: number, previous: ReviewsResponse | null) => {
-    if (!mayRead || !isExpanded) return null;
-    if (index > 0 && (!previous?.pagination.has_more || !previous.pagination.cursor)) return null;
-    return ['reviews', productId, previous?.pagination.cursor, privacy?.version] as const;
-  };
+export default function ReviewsSection({ productId, source }: ReviewsSectionProps) {
+  const { legal, pending, privacy } = useStorePolicies()
+  if (!productId || !source || pending || legal?.collectionAllowed === false || legal?.checkoutAllowed === false ||
+      (source === 'shop' && !privacy)) return null
 
-  // Используем SWR Infinite для ленивой загрузки отзывов
-  const {
-    data,
-    error,
-    isLoading,
-    isValidating,
-    size,
-    setSize,
-  } = useSWRInfinite<ReviewsResponse, Error, typeof reviewsKey>(
-    reviewsKey,
-    ([, id, cursor]) => getProductReviews(id, cursor, Boolean(legal)),
-    {
-      revalidateFirstPage: false,
-      revalidateAll: false,
-    }
-  );
+  return <SWRConfig key={JSON.stringify([productId, source, privacy?.version, privacy?.url])}
+    value={{ provider: () => new Map() }}>
+    <ReviewList productId={productId} recheck={source === 'shop'} />
+  </SWRConfig>
+}
 
-  const reviews = data ? data.flatMap(page => page.reviews) : [];
-  const pagination = data?.[data.length - 1]?.pagination;
-  const hasMore = Boolean(pagination?.has_more && pagination.cursor);
-  const total = data ? data[0]?.pagination.total : 0;
-
-  const loadMore = useCallback(() => {
-    if (!isValidating && hasMore) {
-      setSize(size + 1);
-    }
-  }, [isValidating, hasMore, setSize, size]);
-
-  const toggleExpanded = useCallback(() => {
-    setIsExpanded(!isExpanded);
-  }, [isExpanded]);
-
-  if (!mayRead) return null;
-  if (!isExpanded) {
-    return (
-      <div className="mt-8">
-        {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
-        <button
-          onClick={toggleExpanded}
-          className="text-blue-600 hover:text-blue-800 font-medium text-lg"
-          aria-expanded="false"
-          aria-controls="reviews-section"
-        >
-          Показать отзывы {total ? `(${total})` : ''}
-        </button>
-      </div>
-    );
+function ReviewList({ productId, recheck }: { productId: string; recheck: boolean }) {
+  const [expanded, setExpanded] = useState(false)
+  const { privacy } = useStorePolicies()
+  const pageKey = (index: number, previous: ReviewsResponse | null) => {
+    const cursor = index === 0 ? undefined : previous?.pagination.cursor
+    if (index > 0 && (!previous?.pagination.has_more || !cursor)) return null
+    return ['published-reviews', productId, cursor] as const
   }
+  const { data, error, isValidating, size, setSize } = useSWRInfinite<ReviewsResponse, Error, typeof pageKey>(
+    pageKey,
+    ([, id, cursor]) => getProductReviews(id, cursor ?? undefined),
+    {
+      revalidateAll: true,
+      shouldRetryOnError: false,
+      refreshInterval: recheck ? 15_000 : 0,
+    },
+  )
+
+  if (error || !data?.[0]?.reviews.length) return null
+
+  const reviews = [...new Map(data.flatMap(page => page.reviews.map(review => [review.id, review] as const))).values()]
+  const pagination = data[data.length - 1].pagination
+  const nextCursor = pagination.has_more && pagination.cursor
+  const hasMore = Boolean(nextCursor && !data.slice(0, -1).some(page => page.pagination.cursor === nextCursor))
+  const total = data[0].pagination.total
 
   return (
-    <div id="reviews-section" className="mt-8">
-      {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
-      <div className="flex items-center justify-between mb-6">
-        <h3 className="text-xl font-semibold text-gray-900">
-          Отзывы {total ? `(${total})` : ''}
-        </h3>
-        <button
-          onClick={toggleExpanded}
-          className="text-gray-500 hover:text-gray-700 text-sm"
-          aria-expanded="true"
-        >
-          Скрыть отзывы
-        </button>
-      </div>
-
-      {error && (
-        <div className="bg-red-50 border border-red-200 rounded-md p-4 mb-6">
-          <p className="text-red-800">Ошибка загрузки отзывов. Попробуйте позже.</p>
-        </div>
-      )}
-
-      {isLoading && (
-        <div className="text-center py-8">
-          <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-          <p className="mt-2 text-gray-600">Загрузка отзывов...</p>
-        </div>
-      )}
-
-      {reviews.length === 0 && !isLoading && !error && (
-        <div className="text-center py-8 text-gray-500">
-          <p>Пока нет отзывов об этом товаре.</p>
-        </div>
-      )}
-
-      {reviews.length > 0 && (
-        <div className="space-y-6">
-          {reviews.map((review) => (
-            <ReviewCard key={review.id} review={review} />
-          ))}
-
+    <div className="mt-8">
+      {recheck && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
+      <button type="button" onClick={() => setExpanded(value => !value)}
+        className="text-blue-600 hover:text-blue-800 font-medium text-lg"
+        aria-expanded={expanded} aria-controls="reviews-section">
+        {expanded ? 'Скрыть отзывы' : 'Показать отзывы'}{!expanded && total ? ` (${total})` : ''}
+      </button>
+      <section id="reviews-section" aria-labelledby="reviews-title" hidden={!expanded}>
+        {expanded && <>
+          <h3 id="reviews-title" className="text-xl font-semibold text-gray-900">
+            Отзывы{total ? ` (${total})` : ''}
+          </h3>
+          <div className="space-y-6">
+            {reviews.map(review => <ReviewCard key={review.id} review={review} />)}
+          </div>
           {hasMore && (
             <div className="text-center pt-6">
-              <button
-                onClick={loadMore}
-                disabled={isValidating}
-                className="bg-blue-600 text-white px-6 py-2 rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isValidating ? 'Загрузка...' : 'Показать еще'}
+              <button type="button" onClick={() => void setSize(size + 1)} disabled={isValidating}
+                className="bg-blue-600 text-white px-6 py-2 rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
+                {isValidating ? 'Загрузка…' : 'Показать еще'}
               </button>
             </div>
           )}
-        </div>
-      )}
+        </>}
+      </section>
     </div>
-  );
-};
-
-interface ReviewCardProps {
-  review: Review;
+  )
 }
 
-const ReviewCard: React.FC<ReviewCardProps> = ({ review }) => {
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('ru-RU', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
-  };
-
-  const renderStars = (rating: number) => {
-    return Array.from({ length: 5 }, (_, i) => (
-      <span
-        key={i}
-        className={`text-lg ${
-          i < rating ? 'text-yellow-400' : 'text-gray-300'
-        }`}
-      >
-        ★
-      </span>
-    ));
-  };
-
+function ReviewCard({ review }: { review: Review }) {
+  const date = new Date(review.created_at)
   return (
-    <div className="bg-white border border-gray-200 rounded-lg p-6 shadow-sm">
-      <div className="flex items-start justify-between mb-3">
-        <div className="flex items-center space-x-3">
-          <div className="flex items-center">
-            {renderStars(review.rating)}
-          </div>
-          {review.user_name && (
-            <span className="font-medium text-gray-900">
-              {review.user_name}
-            </span>
-          )}
-          {review.verified && (
-            <span className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded-full">
-              ✓ Проверенный
-            </span>
-          )}
-        </div>
-        <time className="text-sm text-gray-500">
-          {formatDate(review.created_at)}
-        </time>
+    <article className="bg-white border border-gray-200 rounded-lg p-6 shadow-sm" style={{ overflowWrap: 'anywhere' }}>
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <span aria-label={`Оценка ${review.rating} из 5`}>
+          {Array.from({ length: 5 }, (_, i) => <span key={i} aria-hidden="true"
+            className={i < review.rating ? 'text-yellow-400' : 'text-gray-300'}>★</span>)}
+        </span>
+        {review.user_name && <span className="font-medium text-gray-900">{review.user_name}</span>}
+        {review.verified && <span className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded-full">Проверенный</span>}
+        {!Number.isNaN(date.getTime()) && (
+          <time dateTime={review.created_at} className="text-sm text-gray-500">{date.toLocaleDateString('ru-RU', {
+            year: 'numeric', month: 'long', day: 'numeric',
+          })}</time>
+        )}
       </div>
-
-      {review.title && (
-        <h4 className="font-semibold text-gray-900 mb-2">
-          {review.title}
-        </h4>
-      )}
-
-      {review.content && (
-        <div className="text-gray-700 leading-relaxed">
-          {review.content}
-        </div>
-      )}
-    </div>
-  );
-};
-
-export default ReviewsSection;
+      {review.title && <h4 className="font-semibold text-gray-900 mb-2">{review.title}</h4>}
+      {review.content && <p className="text-gray-700 leading-relaxed">{review.content}</p>}
+    </article>
+  )
+}

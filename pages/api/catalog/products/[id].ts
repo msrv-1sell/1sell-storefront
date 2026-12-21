@@ -1,5 +1,6 @@
 import { withStore } from '../../../../lib/server/store-api'
 import { publicProductDetailSchema } from '../../../../lib/catalog-data'
+import { publishedReviewsStatus } from '../../../../lib/server/published-reviews'
 
 export default withStore(async (req, res, store) => {
   if (req.method !== 'GET') {
@@ -29,8 +30,13 @@ export default withStore(async (req, res, store) => {
     }
 
     const data = publicProductDetailSchema.parse(await upstream.json());
+    const source = publishedReviewsStatus(store);
+    if (source === 'shop' || source === 'on_prem') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.status(200).json({ ...data, published_reviews: source });
+    }
     res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=300');
-    res.status(200).json(data);
+    return res.status(200).json(data);
   } catch {
     console.error('catalog.product.upstream_failed');
     return res.status(503).json({ error: 'upstream_failed' });

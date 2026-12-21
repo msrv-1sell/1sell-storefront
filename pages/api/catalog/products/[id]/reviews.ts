@@ -1,53 +1,46 @@
+import { readProductReviews } from '../../../../../lib/product-reviews'
 import { withStore } from '../../../../../lib/server/store-api'
-import { canCollectStoreData, legalMode } from '../../../../../lib/server/store-legal'
+import { publishedReviewsStatus } from '../../../../../lib/server/published-reviews'
+import { legalMode } from '../../../../../lib/server/store-legal'
+import { hasStorefrontCheckoutAdmission } from '../../../../../lib/server/sale-terms'
 
 export default withStore(async (req, res, store) => {
-  const enforced = legalMode() !== 'pilot';
-  if (enforced && !canCollectStoreData(store)) return res.status(403).json({ error: 'store_legal_unavailable' });
-  if (enforced && req.method !== 'GET') {
-    res.setHeader('Allow', 'GET');
-    return res.status(405).end();
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET')
+    return res.status(405).end()
   }
-  const { id } = req.query;
+  const source = publishedReviewsStatus(store)
+  if (source === 'forbidden') return res.status(403).json({ error: 'store_legal_unavailable' })
+  if (source === 'disabled') return res.status(404).json({ error: 'reviews_unavailable' })
 
-  if (!id || typeof id !== 'string') {
-    return res.status(400).json({ error: 'Product ID is required' });
+  const { id, cursor, limit } = req.query
+  if (typeof id !== 'string' || !id || id === '.' || id === '..') {
+    return res.status(400).json({ error: 'product_id_required' })
+  }
+  if ((cursor !== undefined && typeof cursor !== 'string') ||
+      (limit !== undefined && (typeof limit !== 'string' || !/^\d{1,3}$/.test(limit) || +limit < 1 || +limit > 200))) {
+    return res.status(400).json({ error: 'reviews_pagination_invalid' })
   }
 
-  const base = store.coreBase("http://localhost:8080/");
-  const coreBase = base.endsWith("/") ? base : base + "/";
+  if (legalMode() === 'required' && !(await hasStorefrontCheckoutAdmission(store))) {
+    return res.status(403).json({ error: 'store_legal_unavailable' })
+  }
 
   try {
-    const url = new URL(`catalog/products/${encodeURIComponent(id)}/reviews`, coreBase);
-
-    // Добавляем параметры запроса
-    const { cursor, limit } = req.query;
-    if (cursor && typeof cursor === 'string') {
-      url.searchParams.set('cursor', cursor);
-    }
-    if (limit && typeof limit === 'string') {
-      url.searchParams.set('limit', limit);
-    }
-
+    const base = store.coreBase('http://localhost:8080/api/v1/')
+    const url = new URL(`catalog/products/${encodeURIComponent(id)}/reviews`, base.endsWith('/') ? base : base + '/')
+    if (cursor) url.searchParams.set('cursor', cursor)
+    if (limit) url.searchParams.set('limit', limit)
     const upstream = await store.fetchCore(url.toString(), {
-      headers: { accept: "application/json" }
-    });
-
-    if (upstream.status === 404) {
-      return res.status(404).json({ error: 'Reviews not found for this product' });
-    }
-
-    if (!upstream.ok) {
-      throw new Error(`Upstream error: ${upstream.status}`);
-    }
-
-    const data = await upstream.json();
-    
-    // Устанавливаем кэш на 60 секунд согласно требованиям
-    res.setHeader('Cache-Control', enforced ? 'private, no-store' : 'public, max-age=60, s-maxage=60, stale-while-revalidate=300');
-    res.status(200).json(data);
+      headers: { accept: 'application/json' }, cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (upstream.status === 403) return res.status(403).json({ error: 'store_legal_unavailable' })
+    if (upstream.status === 404) return res.status(404).json({ error: 'reviews_not_found' })
+    if (!upstream.ok) throw new Error('Reviews unavailable')
+    return res.json(readProductReviews(await upstream.json(), id))
   } catch {
-    console.error('catalog.product_reviews.upstream_failed');
-    return res.status(503).json({ error: 'upstream_failed' });
+    console.error('catalog.product_reviews.upstream_failed')
+    return res.status(503).json({ error: 'upstream_failed' })
   }
-}, { publicData: true })
+})

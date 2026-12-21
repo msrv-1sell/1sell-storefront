@@ -264,7 +264,7 @@ export default function ProductPage() {
         </div>
 
         {/* Секция отзывов */}
-        <ReviewsSection productId={product.id || ''} />
+        <ReviewsSection productId={product.id || ''} source={product.published_reviews} />
       </div>
     </>
   );

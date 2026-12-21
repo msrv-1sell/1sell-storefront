@@ -17,6 +17,8 @@ const origin = 'http://fixture-core.example.test'
 const marker = 'synthetic-proxy-diagnostic-value'
 const domains = process.env.SAAS_VERIFIED_DOMAINS
 const coreBase = process.env.CORE_API_BASE_URL
+const publishedReviews = process.env.STORE_PUBLISHED_REVIEWS
+const privacyNotices = process.env.STORE_PRIVACY_NOTICES
 let report: jest.SpyInstance
 
 beforeEach(() => {
@@ -32,6 +34,10 @@ afterEach(() => {
   else process.env.SAAS_VERIFIED_DOMAINS = domains
   if (coreBase === undefined) delete process.env.CORE_API_BASE_URL
   else process.env.CORE_API_BASE_URL = coreBase
+  if (publishedReviews === undefined) delete process.env.STORE_PUBLISHED_REVIEWS
+  else process.env.STORE_PUBLISHED_REVIEWS = publishedReviews
+  if (privacyNotices === undefined) delete process.env.STORE_PRIVACY_NOTICES
+  else process.env.STORE_PRIVACY_NOTICES = privacyNotices
 })
 
 function request(method: RequestMethod, query: Record<string, string> = { id: marker, q: marker }) {
@@ -58,6 +64,10 @@ it.each([
 })
 
 it('keeps reviews 503 without leaking the product path or provider response', async () => {
+  process.env.STORE_PUBLISHED_REVIEWS = JSON.stringify({ shops: { one: true } })
+  process.env.STORE_PRIVACY_NOTICES = JSON.stringify({
+    one: { approvedBySeller: true, version: 'test-v1', url: 'https://docs.example.test/privacy' },
+  })
   const { req, res } = request('GET')
   core.mockResolvedValue(new Response(marker, { status: 503 }))
 

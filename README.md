@@ -126,6 +126,12 @@ Use `STORE_PRIVACY_NOTICES` and `STORE_COMPLAINT_CONTACTS` to configure the appr
 
 Core's published sale settings contain seller details and the four documents for the offer, payment, delivery and returns. Where the legacy `STORE_SALE_TERMS` configuration is used, its tenant, edition and offer URL must match Core. The accepted sale-terms edition comes from Core and is separate from the current privacy notice. A privacy link does not record acceptance. The [Russian reference](README.ru.md) retains the full configuration examples for these settings.
 
+### Published product reviews
+
+Reviews are off by default. The standard Core 0.1.45 release has no review source. If your configured self-hosted Core serves published reviews, set the server-side Next.js variable `STORE_PUBLISHED_REVIEWS` to `{"onPrem":true}`. For SaaS, use verified tenant IDs in a map such as `{"shops":{"demo-1":true}}`. The SaaS shop needs an approved privacy notice, and `required` also needs a positive admission response from Core.
+
+The configured Core must allow the storefront's server-side GET on `/api/v1/catalog/products/{id}/reviews` and return only published reviews. The 0.1.45 contract inherits bearer authentication. The storefront sends no credentials for this read and forwards no buyer token. Enable the feature only where your Core deployment provides compatible, authorized access through the existing Core connection. Product pages show the section after a successful nonempty first page. The storefront exposes no review submission endpoint.
+
 ### Payment return and regional integrations
 
 For a configured SaaS payment profile, use an HTTPS storefront URL ending in `/checkout/return` as the return URL in Core. Core adds the order ID. The storefront reads the authorized payment state from Core on return, and a guest needs the same browser session used for checkout.

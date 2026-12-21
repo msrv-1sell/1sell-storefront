@@ -35,10 +35,15 @@ let appearanceData: unknown = { version: null, settings: null }
 let sitemapProductsStatus = 200
 let sitemapTenantOverride: 'appearance' | 'products' | undefined
 let otpLoginFixture = false
+const reviewApiPath = '/api/catalog/products/sample/reviews'
+const reviewCursor = 'next+page/01?x=2'
+const reviewCursors: Array<string | null> = []
+let reviewMode: 'legacy' | 'current' | 'empty' | 'missing' | 'error' = 'legacy'
+
 let storefront: ChildProcess | undefined
 
 const core = createServer(async (req, res) => {
-  const { pathname: path } = new URL(req.url ?? '/', 'http://core.test')
+  const { pathname: path, searchParams } = new URL(req.url ?? '/', 'http://core.test')
   const json = (status: number, body: unknown) =>
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
   const tenant = ['localhost', tlsHostname].includes(req.headers.host ?? '') ? 'shop-b' : 'shop-a'
@@ -112,15 +117,35 @@ const core = createServer(async (req, res) => {
   }
   if (path === '/api/v1/checkout/providers') return json(200, { payment: null, shipping: [] })
   if (path === '/api/v1/cart') return json(200, { id: 'synthetic-cart', items: [{ offer_id: 'sample-offer', qty: 1, price: 250 }] })
-  if (path === '/api/v1/catalog/products/sample') return json(200, { id: 'sample', title: 'Учебный товар' })
+  if (path === '/api/v1/catalog/products/sample') return json(200, { id: 'sample', title: 'Учебный товар', published_reviews: 'shop' })
   if (path === '/api/v1/catalog/offers') return json(200, [{
     id: 'sample-offer', sku: 'SAMPLE', product_id: 'sample', available_quantity: 3, in_stock: true,
     price: { offer_id: 'sample-offer', price_type: 'regular', amount: 250, currency: 'RUB' },
   }])
-  if (path === '/api/v1/catalog/products/sample/reviews') return json(200, {
-    reviews: [{ id: 'synthetic-review', product_id: 'sample', rating: 5, content: 'Учебный отзыв', created_at: '2026-01-01' }],
-    pagination: { has_more: false, total: 1 },
-  })
+  if (path === '/api/v1/catalog/products/sample/reviews') {
+    const cursor = searchParams.get('cursor')
+    reviewCursors.push(cursor)
+    if (tenant !== 'shop-a' || !coreCheckoutAllowed) return json(403, { reason: 'internal fixture' })
+    if (reviewMode === 'empty') return json(200, { items: [], next_cursor: null })
+    if (reviewMode === 'missing') return json(404, { reason: 'internal fixture' })
+    if (reviewMode === 'error') return json(503, { reason: 'internal fixture' })
+    if (reviewMode === 'current') {
+      if (cursor && cursor !== reviewCursor) return json(400, {})
+      return json(200, {
+        items: [{
+          id: cursor ? 'published-2' : 'published-1', product_id: 'sample', rating: cursor ? 4 : 5,
+          title: cursor ? 'Второй отзыв' : 'Первый отзыв', body: cursor ? 'Вторая страница' : 'Опубликованный текст',
+          author: { display_name: cursor ? 'Другой покупатель' : 'Покупатель', email: 'internal fixture' },
+          user_id: 'internal fixture', created_at: '2026-01-01T10:00:00Z',
+        }],
+        next_cursor: cursor ? null : reviewCursor,
+      })
+    }
+    return json(200, {
+      reviews: [{ id: 'synthetic-review', product_id: 'sample', rating: 5, content: 'Учебный отзыв', created_at: '2026-01-01' }],
+      pagination: { has_more: false, total: 1 },
+    })
+  }
   if (req.method === 'POST' && ['/api/v1/orders', '/api/v1/agent-checkout/quotes/synthetic/confirm'].includes(path)) {
     let body = ''
     for await (const chunk of req) body += chunk
@@ -165,7 +190,9 @@ const core = createServer(async (req, res) => {
   return json(404, {})
 })
 
-async function startStorefront(entries: Record<string, unknown>, mode = 'required') {
+async function startStorefront(
+  entries: Record<string, unknown>, mode = 'required', source: string | null = '{"shops":{"shop-a":true}}',
+) {
   storefront = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', '3401'], {
     env: {
       ...process.env,
@@ -173,6 +200,7 @@ async function startStorefront(entries: Record<string, unknown>, mode = 'require
       SAAS_VERIFIED_DOMAINS: JSON.stringify({ '127.0.0.1': 'shop-a', localhost: 'shop-b', [tlsHostname]: 'shop-b' }),
       CORE_API_BASE_URL: 'http://127.0.0.1:3402/api/v1/',
       STORE_PRIVACY_NOTICES: JSON.stringify(entries),
+      STORE_PUBLISHED_REVIEWS: source ?? '',
       STORE_COMPLAINT_CONTACTS: JSON.stringify({
         'shop-a': { approvedBySeller: true, url: aContact },
         'shop-b': { approvedBySeller: true, url: bContact },
@@ -227,6 +255,8 @@ test.beforeEach(async ({ context }) => {
   sitemapProductsStatus = 200
   sitemapTenantOverride = undefined
   otpLoginFixture = false
+  reviewMode = 'legacy'
+  reviewCursors.length = 0
   await context.route('**/*', route =>
     [shopA, shopB].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort(),
   )
@@ -264,6 +294,92 @@ for (const width of [390, 1440]) {
     expect(optional).toEqual([])
   })
 }
+
+for (const width of [390, 1440]) {
+  test(`DTO 0.1.45 показывает две страницы отзывов по исходному курсору на ${width}px`, async ({ page }) => {
+    reviewMode = 'current'
+    await page.setViewportSize({ width, height: 900 })
+    const initial = page.waitForResponse(shopA + reviewApiPath)
+    await page.goto(shopA + '/product/sample')
+    const response = await initial
+    expect(response.status()).toBe(200)
+    expect(await response.text()).not.toContain('internal fixture')
+    await page.getByRole('button', { name: 'Показать отзывы' }).click()
+    await expect(page.getByText('Опубликованный текст')).toBeVisible()
+    await expect(page.getByText('Покупатель', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Показать еще' })).toBeVisible()
+    await page.getByRole('button', { name: 'Показать еще' }).click()
+    await expect(page.getByText('Вторая страница')).toBeVisible()
+    await expect(page.getByText('Опубликованный текст')).toHaveCount(1)
+    await expect(page.getByRole('button', { name: 'Показать еще' })).toHaveCount(0)
+    expect(reviewCursors).toContain(reviewCursor)
+    expect(reviewCursors.every(cursor => cursor === null || cursor === reviewCursor)).toBe(true)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  })
+}
+
+test('без подключения источника ни страница, ни прямой BFF не обращаются к отзывам Core', async ({ page, request }) => {
+  await stopStorefront()
+  await startStorefront({ 'shop-a': privacy }, 'pilot', null)
+  try {
+    const readRequests: string[] = []
+    page.on('request', candidate => {
+      if (new URL(candidate.url()).pathname === reviewApiPath) readRequests.push(candidate.method())
+    })
+    const boot = page.waitForResponse(shopA + '/api/meta/sale-terms')
+    await page.goto(shopA + '/product/sample')
+    await boot
+    await expect(page.getByRole('heading', { name: 'Учебный товар' })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Показать отзывы/ })).toHaveCount(0)
+    const blocked = await request.get(shopA + reviewApiPath)
+    expect(blocked.status()).toBe(404)
+    expect(blocked.headers()['cache-control']).toBe('private, no-store')
+    expect(await blocked.json()).toEqual({ error: 'reviews_unavailable' })
+    const mutation = await request.post(shopA + reviewApiPath, { data: { body: 'Синтетика' } })
+    expect(mutation.status()).toBe(405)
+    expect(mutation.headers().allow).toBe('GET')
+    expect(readRequests).toEqual([])
+    expect(reviewCursors).toEqual([])
+  } finally {
+    await stopStorefront()
+    await startStorefront({ 'shop-a': privacy })
+  }
+})
+
+test('пустая страница и недоступный источник не показывают кнопку и сохраняют разные статусы', async ({ page, request }) => {
+  const cases = [
+    ['empty', 200, { reviews: [], pagination: { has_more: false } }],
+    ['missing', 404, { error: 'reviews_not_found' }],
+    ['error', 503, { error: 'upstream_failed' }],
+  ] as const
+  for (const [mode, status, expected] of cases) {
+    reviewMode = mode
+    const read = page.waitForResponse(shopA + reviewApiPath)
+    await page.goto(shopA + '/product/sample?case=' + mode)
+    expect((await read).status()).toBe(status)
+    await expect(page.getByRole('button', { name: /Показать отзывы/ })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Отзывы' })).toHaveCount(0)
+    const direct = await request.get(shopA + reviewApiPath)
+    expect(direct.status()).toBe(status)
+    expect(await direct.json()).toEqual(expected)
+  }
+})
+
+test('отзыв допуска Core скрывает уже прочитанные отзывы и блокирует повтор до обращения к источнику', async ({ page, request }) => {
+  await page.goto(shopA + '/product/sample')
+  await page.getByRole('button', { name: /Показать отзывы/ }).click()
+  await expect(page.getByText('Учебный отзыв')).toBeVisible()
+  const count = reviewCursors.length
+  coreCheckoutAllowed = false
+  const restricted = page.waitForResponse(shopA + '/api/meta/sale-terms')
+  await page.bringToFront()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  expect(await (await restricted).json()).toMatchObject({ legal: { checkoutAllowed: false } })
+  await expect(page.getByText('Учебный отзыв')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Показать отзывы/ })).toHaveCount(0)
+  expect((await request.get(shopA + reviewApiPath)).status()).toBe(403)
+  expect(reviewCursors).toHaveLength(count)
+})
 
 test('магазин Б закрывает новые операции, сохраняет собственный контакт и доступ к ранее созданному заказу', async ({ page, request, context }) => {
   await page.goto(shopB)
