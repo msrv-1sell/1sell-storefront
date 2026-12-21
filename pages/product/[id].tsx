@@ -16,7 +16,9 @@ import { useCart } from "../../lib/cart_context";
 export default function ProductPage() {
   const router = useRouter();
   const { id, offer: requestedOffer } = router.query;
-  const [selectedOfferId, setSelectedOfferId] = useState<string>();
+  const selectionKey = JSON.stringify([id, requestedOffer]);
+  const [selection, setSelection] = useState<{ key: string; offerId?: string }>();
+  const selectedOfferId = selection?.key === selectionKey ? selection.offerId : undefined;
   const { add: addToCart, isLoading: cartLoading } = useCart();
 
   // Загружаем данные товара
@@ -31,9 +33,14 @@ export default function ProductPage() {
     () => getProductOffers(id as string)
   );
 
-  const selectedOffer = offers?.find(offer => selectedOfferId !== undefined && offer.id === selectedOfferId)
-    ?? offers?.find(offer => offer.id === requestedOffer && canOrderOffer(offer))
-    ?? offers?.find(offer => canOrderOffer(offer)) ?? offers?.[0];
+  const explicitOffer = offers?.find(offer => selectedOfferId !== undefined && offer.id === selectedOfferId);
+  const linkedOffer = typeof requestedOffer === 'string' && requestedOffer
+    ? offers?.find(offer => offer.id === requestedOffer && canOrderOffer(offer))
+    : undefined;
+  const linkedOfferUnavailable = requestedOffer !== undefined && !linkedOffer;
+  const selectedOffer = explicitOffer ?? linkedOffer ?? (requestedOffer === undefined
+    ? offers?.find(offer => canOrderOffer(offer)) ?? offers?.[0]
+    : undefined);
   const canAdd = selectedOffer !== undefined && canOrderOffer(selectedOffer);
   const purchaseDisabled = cartLoading || !canAdd;
 
@@ -189,10 +196,14 @@ export default function ProductPage() {
             )}
 
             {/* Селектор вариантов */}
+            {linkedOfferUnavailable && !explicitOffer && <p role="status" style={{ marginBottom: 12 }}>
+              Вариант по ссылке недоступен. {offers.some(offer => canOrderOffer(offer)) && 'Выберите другой вариант.'}
+            </p>}
             <OfferSelector
               offers={offers}
+              showSingle={linkedOfferUnavailable}
               selectedOfferId={selectedOffer?.id}
-              onOfferChange={offer => setSelectedOfferId(offer.id)}
+              onOfferChange={offer => setSelection({ key: selectionKey, offerId: offer.id })}
               style={{ marginBottom: 24 }}
             />
 

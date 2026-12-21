@@ -5,6 +5,7 @@ import { humanizeKey, renderAttributeValue } from '../lib/attribute-utils';
 interface OfferSelectorProps {
   offers: Offer[];
   selectedOfferId?: string;
+  showSingle?: boolean;
   onOfferChange: (offer: Offer) => void;
   className?: string;
   style?: React.CSSProperties;
@@ -15,8 +16,8 @@ function attributeText(value: unknown) {
   return Array.isArray(text) ? text.join(', ') : text;
 }
 
-export default function OfferSelector({ offers, selectedOfferId, onOfferChange, className = '', style }: OfferSelectorProps) {
-  if (!offers || offers.length < 2) return null;
+export default function OfferSelector({ offers, selectedOfferId, onOfferChange, showSingle = false, className = '', style }: OfferSelectorProps) {
+  if (!offers?.length || (offers.length === 1 && !showSingle)) return null;
 
   const groupedOffers = offers.reduce((groups, offer, index) => {
     const attributes = Object.entries(offer.attributes || {})

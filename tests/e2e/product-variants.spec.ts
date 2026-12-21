@@ -37,6 +37,43 @@ test('выбор варианта сохраняет доступный SKU, е�
   await expect.poll(() => items).toMatchObject([{ offer_id: 'available-sku', qty: 1, price: 479 }])
 })
 
+for (const width of [390, 1440]) {
+  test(`недоступная ссылка на SKU требует явного выбора на ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const productId = 'launch-product'
+    const offer = { id: 'alternate-sku', sku: 'ALTERNATE', product_id: productId, in_stock: true,
+      available_quantity: 3, price: { offer_id: 'alternate-sku', price_type: 'regular', amount: 479, currency: 'RUB' } }
+    const items: unknown[] = []
+    await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
+    await page.route(`**/api/catalog/products/${productId}`, route => route.fulfill({ json: { id: productId, title: 'Вариант запуска' } }))
+    await page.route(`**/api/catalog/offers?product_id=${productId}`, route => route.fulfill({ json: [offer] }))
+    await page.route(/\/api\/cart(?:\?.*)?$/, route => route.fulfill({ json: { id: 'launch-cart', items } }))
+    await page.route(/\/api\/cart\/items(?:\?.*)?$/, async route => {
+      items.push(route.request().postDataJSON())
+      await route.fulfill({ status: 201, json: { id: 'launch-cart', items } })
+    })
+
+    await page.goto(`/product/${productId}?offer=removed-sku`)
+    await expect(page.getByText('Вариант по ссылке недоступен. Выберите другой вариант.')).toBeVisible()
+    const add = page.getByRole('button', { name: 'В корзину', exact: true })
+    await expect(add).toHaveCount(0)
+    expect(items).toEqual([])
+
+    const alternative = page.getByRole('button', { name: /ALTERNATE/ })
+    await alternative.focus()
+    await alternative.press('Enter')
+    await expect(alternative).toBeFocused()
+    await expect(alternative).toHaveAttribute('aria-pressed', 'true')
+    await expect(add).toBeEnabled()
+    await add.click()
+    await expect.poll(() => items).toMatchObject([{ offer_id: offer.id, qty: 1 }])
+
+    await page.goto(`/product/${productId}?offer=${offer.id}`)
+    await expect(add).toBeEnabled()
+    await expect(page.getByText(/Вариант по ссылке недоступен/)).toHaveCount(0)
+  })
+}
+
 for (const width of [320, 390, 768, 1280, 1479, 1724]) {
   test(`варианты и соседние страницы помещаются при ширине ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
