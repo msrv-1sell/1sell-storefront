@@ -338,30 +338,37 @@ export async function getProductReviews(productId: string, cursor?: string): Pro
 }
 
 export class ApiResponseError extends Error {
-  constructor(public readonly status: number) {
+  constructor(public readonly status: number, public readonly code?: 'insufficient_stock') {
     super(`Request failed ${status}`);
   }
 }
 
 async function postJson<TRequest extends Record<string, unknown>, TResponse>(
-  path: string, body: TRequest, onResponse?: (headers: Headers) => void, maxRetries = 3,
+  path: string, body: TRequest, onResponse?: (headers: Headers) => void, checkout?: { buyerToken: string | null },
 ): Promise<TResponse> {
   const isBrowser = typeof window !== "undefined";
   const serverPath = path.replace(/^\//, "");
   const url = isBrowser ? new URL(`/api${path}`, window.location.origin) : new URL(serverPath, BASE_URL);
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json", 'x-requested-with': 'storefront' }
-  const s = getSession()
-  if (s?.token) headers['authorization'] = `Bearer ${s.token}`
+  const buyerToken = checkout ? checkout.buyerToken : getSession()?.token;
+  if (buyerToken) headers.authorization = `Bearer ${buyerToken}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   try {
-    const res = await fetchWithHandling(url.toString(), {
+    const request = {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       signal: controller.signal,
-    }, maxRetries);
-    if (!res.ok) throw new ApiResponseError(res.status);
+    };
+    const res = checkout ? await fetch(url.toString(), request) : await fetchWithHandling(url.toString(), request, 0);
+    if (!res.ok) {
+      if (checkout && [409, 422].includes(res.status)) {
+        const data = await res.json().catch(() => null);
+        if (data?.error === 'insufficient_stock') throw new ApiResponseError(res.status, 'insufficient_stock');
+      }
+      throw new ApiResponseError(res.status);
+    }
     onResponse?.(res.headers);
     try {
       return (await res.json()) as TResponse;
@@ -373,11 +380,14 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(
   }
 }
 
-export async function createOrder(payload: { items: Array<Record<string, unknown>> }, onAcceptedVersion?: (version: string) => void): Promise<Order> {
+export async function createOrder(
+  payload: { items: Array<Record<string, unknown>> }, onAcceptedVersion?: (version: string) => void,
+  checkout?: { buyerToken: string | null },
+): Promise<Order> {
   let acceptedVersion: string | undefined;
   const data = await postJson<Parameters<typeof createOrder>[0], unknown>("/orders", payload, headers => {
     acceptedVersion = readAcceptedSaleTermsVersion(headers);
-  }, 0);
+  }, checkout);
   const parsed = orderSchema.safeParse(data);
   if (!parsed.success) throw new Error("Invalid Order payload");
   if (acceptedVersion) onAcceptedVersion?.(acceptedVersion);

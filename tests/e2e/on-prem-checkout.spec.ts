@@ -16,6 +16,10 @@ let storefront: ChildProcess
 const buyerPaymentOrder = 'verified-buyer-order'
 const unpaidOrder = 'unpaid-buyer-order'
 const legacySecret = 'synthetic-technical-marker'
+const checkoutSecret = 'a'.repeat(64)
+let protectedStatus = 'new'
+let rejectStock = false
+const protectedCalls: { key: string | undefined; session: string | undefined; buyer: string | undefined; payload: Record<string, unknown> }[] = []
 
 const core = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://core.test')
@@ -27,6 +31,18 @@ const core = createServer(async (req, res) => {
     return JSON.parse(data)
   }
   switch (url.pathname) {
+    case '/internal/on-prem/checkout': {
+      if (req.method !== 'POST' || req.headers['x-1sell-checkout-secret'] !== checkoutSecret) return json(404, {})
+      const payload = await body()
+      const key = req.headers['idempotency-key']
+      const session = req.headers['x-guest-order-session']
+      const buyer = req.headers.authorization
+      protectedCalls.push({ key: String(key ?? ''), session: session?.toString(), buyer, payload })
+      if (key !== payload.id || (buyer ? Boolean(session) : !/^[\w-]{43}$/.test(String(session)))) return json(422, {})
+      if (buyer && buyer !== 'Bearer valid-protected-buyer') return json(401, {})
+      if (rejectStock) return json(422, { error: { code: 'insufficient_stock' } })
+      return json(201, { id: payload.id, status: protectedStatus, channel: 'web', total: 250 })
+    }
     case '/api/v1/meta/appearance': return json(200, { version: null, settings: null })
     case '/api/v1/meta/sale-terms': return json(200, { tenant_id: 'default', version: null, document_url: null })
     case '/api/v1/meta/address-config': return json(200, { enabled: false })
@@ -95,25 +111,34 @@ const core = createServer(async (req, res) => {
   }
 })
 
-test.beforeAll(async () => {
-  core.listen(3412, '127.0.0.1')
-  await once(core, 'listening')
+async function startStorefront(enableCheckout = false) {
   storefront = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', '3411'], {
     env: { ...process.env, CORE_API_BASE_URL: 'http://127.0.0.1:3412/api/v1/',
-      SAAS_VERIFIED_DOMAINS: undefined, SAAS_SELF_SERVICE_DOMAIN: undefined, SAAS_LEGAL_MODE: 'pilot', STORE_SALE_TERMS: '{}' },
+      SAAS_VERIFIED_DOMAINS: undefined, SAAS_SELF_SERVICE_DOMAIN: undefined, SAAS_LEGAL_MODE: 'pilot', STORE_SALE_TERMS: '{}',
+      ON_PREM_CHECKOUT_ENABLED: enableCheckout ? '1' : undefined, ON_PREM_CHECKOUT_SECRET: enableCheckout ? checkoutSecret : undefined },
     stdio: 'ignore',
   })
   await expect.poll(async () => {
     try { return (await fetch(origin + '/favicon.svg')).status } catch { return 0 }
   }, { timeout: 15_000 }).toBe(200)
-})
+}
 
-test.afterAll(async () => {
+async function stopStorefront() {
   if (storefront?.exitCode === null && storefront.signalCode === null) {
     const exited = once(storefront, 'exit')
     storefront.kill('SIGTERM')
     await exited
   }
+}
+
+test.beforeAll(async () => {
+  core.listen(3412, '127.0.0.1')
+  await once(core, 'listening')
+  await startStorefront()
+})
+
+test.afterAll(async () => {
+  await stopStorefront()
   await new Promise<void>(resolve => core.close(() => resolve()))
 })
 
@@ -122,6 +147,9 @@ test.beforeEach(() => {
   acceptedPayload = undefined
   orderReads = 0
   checkoutKeys.length = 0
+  protectedCalls.length = 0
+  protectedStatus = 'new'
+  rejectStock = false
 })
 
 test('on-prem принимает заказ, очищает свою корзину и показывает квитанцию только в исходной вкладке', async ({ page, context, request }) => {
@@ -278,3 +306,104 @@ test('order lookup and a long receipt fit narrow and wide screens in both langua
     await expect(receipt).toBeVisible()
   }
 })
+
+test.describe('protected on-prem checkout', () => {
+  test.beforeAll(async () => {
+    await stopStorefront()
+    await startStorefront(true)
+  })
+
+  test('a guest replay after cancellation keeps the cart and opens the cancelled receipt', async ({ page, context }) => {
+    expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
+    await page.goto(origin + '/checkout')
+    await page.locator('#checkout-name').fill('Учебный гость')
+    await page.locator('#checkout-email').fill('guest@example.test')
+    for (const [field, value] of [['Строка адреса', 'Учебная улица, 1'], ['Город', 'Тестоград'], ['Индекс', '000000'], ['Страна', 'RU']]) {
+      await page.getByPlaceholder(field, { exact: true }).fill(value)
+    }
+
+    await page.route(origin + '/api/orders', async route => {
+      const accepted = await route.fetch()
+      expect(accepted.status()).toBe(201)
+      expect(accepted.headers()['x-guest-order-session']).toBeUndefined()
+      expect(await accepted.text()).not.toContain(checkoutSecret)
+      await route.fulfill({ status: 502, body: '' })
+    }, { times: 1 })
+    const prepared = page.waitForResponse(response => response.url().endsWith('/checkout/session'))
+    await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+    expect((await prepared).status()).toBe(204)
+    await expect(page.locator('.checkout').getByRole('alert')).toContainText('Ответ о создании заказа не получен')
+    expect(protectedCalls).toHaveLength(1)
+    const first = protectedCalls[0]
+    expect(first.payload).toMatchObject({ fulfillment_method: 'delivery', shipping: { address: { display: 'Учебная улица, 1' } } })
+    expect(first.session).toMatch(/^[a-zA-Z0-9_-]{43}$/)
+    expect((await context.cookies(origin + '/api/orders')).some(cookie =>
+      cookie.httpOnly && cookie.path === '/api/orders' && cookie.value === first.session)).toBe(true)
+    expect(await page.content()).not.toContain(checkoutSecret)
+
+    protectedStatus = 'cancelled'
+    await page.getByRole('button', { name: 'Проверить отправку заказа' }).click()
+    await expect(page.getByRole('heading', { name: 'Заказ отменён', exact: true })).toBeVisible()
+    await expect(page.getByText(/^Корзина сохранена/)).toBeVisible()
+    await expect(page.getByRole('button', { name: /Проверить отправку|Создать заказ/ })).toHaveCount(0)
+    expect(protectedCalls).toEqual([first, first])
+    expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([offer])
+    await page.getByRole('link', { name: 'Открыть заказ' }).click()
+    await expect(page.getByRole('heading', { name: `Заказ №${first.key} отменён` })).toBeVisible()
+    await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
+  })
+
+  test('manual address and pickup use the same buyer, stock rejection preserves the cart', async ({ page }) => {
+    expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
+    await page.addInitScript(() => localStorage.setItem('sf_session_v1', JSON.stringify({
+      token: 'valid-protected-buyer', email: 'buyer@example.test',
+    })))
+    await page.goto(origin + '/checkout')
+    await page.locator('#checkout-name').fill('Учебный Покупатель')
+    for (const [field, value] of [['Строка адреса', 'Учебная улица, 2'], ['Город', 'Тестоград'], ['Индекс', '000000'], ['Страна', 'RU']]) {
+      await page.getByPlaceholder(field, { exact: true }).fill(value)
+    }
+
+    await page.evaluate(() => localStorage.setItem('sf_session_v1', JSON.stringify({
+      token: 'another-buyer', email: 'other@example.test',
+    })))
+    await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+    await expect(page.locator('.checkout').getByRole('alert')).toContainText('Сессия изменилась')
+    expect(protectedCalls).toHaveLength(0)
+    await page.evaluate(() => localStorage.setItem('sf_session_v1', JSON.stringify({
+      token: 'valid-protected-buyer', email: 'buyer@example.test',
+    })))
+
+    rejectStock = true
+    await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+    await expect(page.getByRole('link', { name: 'Проверить корзину' })).toHaveAttribute('href', '/cart')
+    expect(protectedCalls).toHaveLength(1)
+    expect(protectedCalls[0]).toMatchObject({
+      buyer: 'Bearer valid-protected-buyer',
+      payload: { fulfillment_method: 'delivery', shipping: { address: { display: 'Учебная улица, 2' } } },
+    })
+    expect(protectedCalls[0].payload).not.toHaveProperty('shipping_address_id')
+    expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([offer])
+
+    rejectStock = false
+    await page.getByRole('radio', { name: 'Самовывоз' }).check()
+    await expect(page.getByPlaceholder('Строка адреса')).toHaveCount(0)
+    const response = await createProtectedOrder(page)
+    expect(response.status()).toBe(201)
+    await expect(page).toHaveURL(/\/order-status\?id=web-/)
+    expect(protectedCalls).toHaveLength(2)
+    expect(protectedCalls[1]).toMatchObject({
+      buyer: 'Bearer valid-protected-buyer', payload: { fulfillment_method: 'pickup' },
+    })
+    expect(protectedCalls[1].key).not.toBe(protectedCalls[0].key)
+    expect(protectedCalls[1].payload).not.toHaveProperty('shipping')
+    expect(protectedCalls[1].session).toBeUndefined()
+    expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([])
+  })
+})
+
+async function createProtectedOrder(page: import('@playwright/test').Page) {
+  const response = page.waitForResponse(result => result.url() === origin + '/api/orders' && result.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+  return response
+}

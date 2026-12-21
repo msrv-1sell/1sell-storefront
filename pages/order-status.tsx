@@ -11,20 +11,20 @@ const copy = {
     title: 'Статус заказа', id: 'ID заказа', check: 'Проверить', share: 'Скопировать ссылку',
     copied: 'Ссылка скопирована в буфер обмена', loading: 'Загрузка...',
     unavailable: 'Заказ недоступен.', failed: 'Не удалось загрузить заказ.',
-    order: 'Заказ №', accepted: 'принят', seller: 'Продавец', status: 'Статус',
+    order: 'Заказ №', accepted: 'принят', cancelled: 'отменён', seller: 'Продавец', status: 'Статус',
     total: 'Сумма', terms: 'Принята версия условий', paid: 'Оплата подтверждена',
   },
   en: {
     title: 'Order status', id: 'Order ID', check: 'Check', share: 'Copy link',
     copied: 'Link copied to clipboard', loading: 'Loading...',
     unavailable: 'Order unavailable.', failed: 'Could not load the order.',
-    order: 'Order #', accepted: 'received', seller: 'Seller', status: 'Status',
+    order: 'Order #', accepted: 'received', cancelled: 'cancelled', seller: 'Seller', status: 'Status',
     total: 'Total', terms: 'Accepted terms version', paid: 'Payment confirmed',
   },
 }
 
 type Order = { id: string; status?: string; total?: number; saleTermsVersion?: string; paymentConfirmed: boolean }
-type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt>; error?: 'unavailable' | 'failed' }
+type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt> & { cancelled?: true }; error?: 'unavailable' | 'failed' }
 type Lookup = { id: string; allowLocalReceipt: boolean; revision: number }
 const TERMINAL_STATUSES = new Set(['paid', 'fulfilled', 'failed', 'cancelled', 'canceled', 'completed'])
 
@@ -38,7 +38,8 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
   useEffect(() => {
     const saved = readStoredSaleTermsReceipt(id)
     if (allowLocalReceipt && !token) {
-      const receipt = saved ?? readCheckoutReceipt(id)
+      const local = readCheckoutReceipt(id)
+      const receipt = saved ? { ...saved, ...(local?.cancelled && { cancelled: local.cancelled }) } : local
       if (receipt) {
         setResult({ receipt })
         return
@@ -96,7 +97,7 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
   return (
     <section style={{ overflowWrap: 'anywhere', padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
       {receipt && <>
-        <h2>{labels.order}<bdi style={{ marginInlineStart: '0.2em' }}>{id}</bdi> {labels.accepted}</h2>
+        <h2>{labels.order}<bdi style={{ marginInlineStart: '0.2em' }}>{id}</bdi> {receipt.cancelled ? labels.cancelled : labels.accepted}</h2>
         {receipt.seller && <p>{labels.seller} {receipt.seller}</p>}
       </>}
       {order && <>

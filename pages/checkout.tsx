@@ -13,6 +13,7 @@ import { storeCheckoutProviders } from "../lib/server/checkout-providers";
 import { useShippingQuote } from "../lib/hooks/useShippingQuote";
 import { createStoreApi } from "../lib/server/store-api";
 import { resolveStoreWithCore } from "../lib/server/store-domain";
+import { onPremCheckoutConnection } from "../lib/server/on-prem-checkout";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { ApiResponseError, createOrder } from "../lib/api";
 import { useRouter } from "next/router";
@@ -92,6 +93,7 @@ const resolveErrorMessage = (payload: any, fallback: string): string => {
 type CheckoutProps = StorePolicyProps & {
   saleTerms?: SaleTermsState;
   saas?: boolean;
+  onPremCheckout?: boolean;
   providers?: CheckoutProviders;
 };
 type Fulfillment = 'delivery' | 'pickup' | 'carrier';
@@ -119,7 +121,8 @@ export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ re
   const providersRequest = legalMode() === 'pilot' ? storeCheckoutProviders(api)
     : termsRequest.then(policy => policy.terms ? storeCheckoutProviders(api) : emptyCheckoutProviders);
   const [saleTerms, providers] = await Promise.all([termsRequest, providersRequest]);
-  return { props: { saas: Boolean(store.hostname), saleTerms, providers, ...storePolicyProps(store, saleTerms) } };
+  return { props: { saas: Boolean(store.hostname), onPremCheckout: onPremCheckoutConnection(store) !== undefined,
+    saleTerms, providers, ...storePolicyProps(store, saleTerms) } };
 };
 
 export default function CheckoutPage(props: CheckoutProps) {
@@ -151,13 +154,14 @@ export default function CheckoutPage(props: CheckoutProps) {
 }
 
 function CheckoutForm({
-  saleTerms, privacyNotice, saas, providers = emptyCheckoutProviders, onAttempt, onAdmissionDenied,
+  saleTerms, privacyNotice, saas, onPremCheckout = false, providers = emptyCheckoutProviders, onAttempt, onAdmissionDenied,
 }: CheckoutProps & {
   onAttempt?: (key?: string, uncertain?: boolean) => void;
   onAdmissionDenied?: () => void;
 }) {
   const [acceptedTerms, setAcceptedTerms] = useState<string>();
   const [manualAddress, setManualAddress] = useState(false);
+  const [useSavedAddress, setUseSavedAddress] = useState(false);
   const [deliveryChoice, setDeliveryChoice] = useState<Fulfillment>();
   const [carrierCity, setCarrierCity] = useState<number | null>(null);
   const [refreshedProviders, setRefreshedProviders] = useState<CheckoutProviders>();
@@ -166,13 +170,14 @@ function CheckoutForm({
   const providerRequest = useRef<AbortController | null>(null);
   const currentProviders = refreshedProviders ?? providers;
   const terms = saleTerms?.terms;
-  const options = saas ? terms?.shipping : undefined;
+  const options = saas || onPremCheckout ? terms?.shipping : undefined;
+  const pickupAvailable = Boolean(options?.pickup || (onPremCheckout && !options));
   const cdek = saas ? currentProviders.shipping.find(provider => provider.id === 'cdek' && provider.cities.length > 0) : undefined;
   const deliveryMode = cdek?.delivery_mode ?? 'pickup_point';
-  const fallback = options && (options.delivery ? 'delivery' : 'pickup');
+  const fallback = options ? (options.delivery ? 'delivery' : 'pickup') : onPremCheckout ? 'delivery' : undefined;
   const fulfillmentMethod = deliveryChoice === 'carrier' && cdek
     ? 'carrier'
-    : deliveryChoice === 'pickup' && options?.pickup
+    : deliveryChoice === 'pickup' && pickupAvailable
       ? 'pickup'
       : deliveryChoice === 'delivery' && options?.delivery ? 'delivery' : fallback;
   const carrier = fulfillmentMethod === 'carrier';
@@ -193,7 +198,8 @@ function CheckoutForm({
   const orderAttempt = useRef<string | null>(null);
   const submittingOrder = useRef(false);
   const [unconfirmed, setUnconfirmed] = useState<CheckoutSubmission>();
-  const [acceptedOrder, setAcceptedOrder] = useState<{ href: string; cartPreserved: boolean }>();
+  const [acceptedOrder, setAcceptedOrder] = useState<{ href: string; cartPreserved: boolean; cancelled?: boolean }>();
+  const [stockUnavailable, setStockUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recipientError, setRecipientError] = useState<RecipientField>();
   const [loading, setLoading] = useState(false);
@@ -244,20 +250,23 @@ function CheckoutForm({
 
   // Auth note: если нет сессии, не редиректим, но показываем подсказку
   const [loggedIn, setLoggedIn] = useState<boolean>(false);
+  const [formBuyerToken, setFormBuyerToken] = useState<string | null>();
+  const chooseSavedAddress = loggedIn && (!onPremCheckout || useSavedAddress);
   useEffect(() => {
     try {
       const s = getSession();
-      setLoggedIn(!!s);
+      setLoggedIn(Boolean(onPremCheckout ? s?.token : s));
+      setFormBuyerToken(s?.token ?? null);
       if (s?.email) setEmail(s.email);
     } catch {
       setLoggedIn(false);
     }
-  }, []);
+  }, [onPremCheckout]);
 
   const loadAddresses = useCallback(
     async () => {
       const sessionData = getSession();
-      if (!sessionData?.token) {
+      if (!sessionData?.token || (onPremCheckout && sessionData.token !== formBuyerToken)) {
         setAddresses([]);
         setSelectedAddressId(null);
         setAddressesError(null);
@@ -287,6 +296,7 @@ function CheckoutForm({
           throw new Error(message);
         }
 
+        if (onPremCheckout && getSession()?.token !== sessionData.token) return;
         const list = Array.isArray(data) ? data.map(normalizeUserAddress) : [];
         const sorted = list.sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default));
         setAddresses(sorted);
@@ -310,7 +320,7 @@ function CheckoutForm({
         setAddressesLoading(false);
       }
     },
-    [],
+    [onPremCheckout, formBuyerToken],
   );
 
   useEffect(() => {
@@ -321,15 +331,15 @@ function CheckoutForm({
       return;
     }
 
-    if (needsAddress) void loadAddresses();
-  }, [loggedIn, needsAddress, loadAddresses]);
+    if (needsAddress && chooseSavedAddress) void loadAddresses();
+  }, [loggedIn, needsAddress, chooseSavedAddress, loadAddresses]);
 
   const handleAddAddress = useCallback(
     async (formValue: AddressFormValue) => {
       setAddressFormSubmitting(true);
       try {
         const sessionData = getSession();
-        if (!sessionData?.token) {
+        if (!sessionData?.token || (onPremCheckout && sessionData.token !== formBuyerToken)) {
           throw new Error('Требуется авторизация для сохранения адреса');
         }
 
@@ -364,6 +374,7 @@ function CheckoutForm({
         if (!created?.id || !['number', 'string'].includes(typeof created.id)) {
           throw new Error('Сервис не вернул идентификатор сохранённого адреса');
         }
+        if (onPremCheckout && getSession()?.token !== sessionData.token) return;
         const saved = normalizeUserAddress(created);
         setAddresses(previous => [
           saved,
@@ -379,7 +390,7 @@ function CheckoutForm({
         setAddressFormSubmitting(false);
       }
     },
-    [],
+    [onPremCheckout, formBuyerToken],
   );
 
   const handleSelectAddress = useCallback((id: string) => {
@@ -389,13 +400,21 @@ function CheckoutForm({
   }, []);
 
   async function completeOrder({ payload, seller, buyerToken }: CheckoutSubmission, preserveCart = false) {
+    if (onPremCheckout && (getSession()?.token ?? null) !== (buyerToken ?? null)) {
+      throw new Error('Сессия изменилась. Вернитесь к исходной сессии покупателя.');
+    }
     let acceptedVersion: string | undefined;
-    const order = await createOrder(payload, version => { acceptedVersion = version; });
+    const order = await createOrder(payload, version => { acceptedVersion = version; },
+      onPremCheckout ? { buyerToken: buyerToken ?? null } : undefined);
+    if (onPremCheckout && (getSession()?.token ?? null) !== (buyerToken ?? null)) {
+      throw new Error('Сессия изменилась. Вернитесь к исходной сессии покупателя.');
+    }
     if (preserveCart && order.id !== payload.id) throw new Error('Не удалось подтвердить номер отправленного заказа');
     onAttempt?.();
     orderAttempt.current = null;
     setUnconfirmed(undefined);
     const oid = order.id || payload.id;
+    const cancelled = onPremCheckout && ['cancelled', 'canceled'].includes(order.status ?? '');
     const target = saas
       ? `/checkout/return?order_id=${encodeURIComponent(oid)}`
       : `/order-status?id=${encodeURIComponent(oid)}`;
@@ -407,11 +426,12 @@ function CheckoutForm({
       } catch {
         // The order and its acceptance are already saved on the server.
       }
-    } else if (!saas && !buyerToken) {
-      saveCheckoutReceipt(order.id, order.total);
     }
-    if (preserveCart) {
-      setAcceptedOrder({ href: target, cartPreserved: true });
+    if (!saas && !buyerToken && (cancelled || !seller || !acceptedVersion)) {
+      saveCheckoutReceipt(order.id, order.total, cancelled);
+    }
+    if (preserveCart || cancelled) {
+      setAcceptedOrder({ href: target, cartPreserved: true, cancelled });
       return;
     }
     try {
@@ -470,7 +490,12 @@ function CheckoutForm({
   }
 
   async function handleSubmissionFailure(error: unknown, sent?: CheckoutSubmission) {
-    if (saas && sent && error instanceof ApiResponseError && [409, 422].includes(error.status)) {
+    if (onPremCheckout && error instanceof ApiResponseError && error.code === 'insufficient_stock') {
+      setUnconfirmed(undefined);
+      orderAttempt.current = null;
+      setStockUnavailable(true);
+      setError('На складе недостаточно товара. Проверьте количество в корзине.');
+    } else if (saas && sent && error instanceof ApiResponseError && [409, 422].includes(error.status)) {
       setUnconfirmed(undefined);
       delivery.invalidate(shippingQuoteError(error.status));
       await refreshCheckoutProviders();
@@ -478,6 +503,8 @@ function CheckoutForm({
       // Core checks the same key and payload before creating or replaying an order.
       setUnconfirmed(sent);
       setError("Ответ о создании заказа не получен. Проверьте отправку того же заказа. Не оформляйте новый заказ до проверки.");
+    } else if (onPremCheckout && error instanceof ApiResponseError && error.status === 401) {
+      setError('Сессия покупателя недействительна. Войдите заново.');
     } else {
       setError(error instanceof Error ? error.message : String(error));
     }
@@ -506,7 +533,13 @@ function CheckoutForm({
     e.preventDefault();
     if (submittingOrder.current || unconfirmed || acceptedOrder || providerRequest.current) return;
     setError(null);
+    setStockUnavailable(false);
     setRecipientError(undefined);
+    const buyerToken = getSession()?.token;
+    if (onPremCheckout && (buyerToken ?? null) !== formBuyerToken) {
+      setError('Сессия изменилась. Откройте оформление заново.');
+      return;
+    }
     if (!termsReady) {
       setError("Подтвердите действующую версию условий продажи");
       return;
@@ -521,7 +554,7 @@ function CheckoutForm({
     
     setSubmitted(true);
     const emailValid = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
-    const addressValid = !needsAddress || (loggedIn ? !!selectedAddressId : (
+    const addressValid = !needsAddress || (chooseSavedAddress ? !!selectedAddressId : (
       useAutocomplete
         ? !!(line1.trim() && selectedAddressSuggestion)
         : !!(line1.trim() && city.trim() && zip.trim() && country.trim())
@@ -537,7 +570,7 @@ function CheckoutForm({
       return;
     }
     if (!addressValid) {
-      setError(loggedIn ? "Выберите или добавьте адрес доставки" : "Заполните адрес");
+      setError(chooseSavedAddress ? "Выберите или добавьте адрес доставки" : "Заполните адрес");
       return;
     }
     const quote = delivery.quote;
@@ -570,7 +603,7 @@ function CheckoutForm({
       
       // Формируем структуру адреса для заказа
       let shipping: OrderPayload['shipping'];
-      if (needsAddress && loggedIn && selectedAddressId) {
+      if (needsAddress && chooseSavedAddress && selectedAddressId) {
         const savedAddress = addresses.find((addr) => addr.id === selectedAddressId);
         if (savedAddress) {
           const mappedAddress = userAddressToOrder(savedAddress);
@@ -627,15 +660,14 @@ function CheckoutForm({
       if (terms && accepted) {
         orderPayload.sale_terms_acceptance = { tenantId: terms.tenantId, version: terms.version };
       }
-      if (!loggedIn && (saas || (terms && accepted))) orderPayload.guest_email = email;
+      if (!loggedIn && (saas || onPremCheckout || (terms && accepted))) orderPayload.guest_email = email;
       const savedId = Number(selectedAddressId);
-      if (needsAddress && loggedIn && selectedAddressId && /^\d+$/.test(selectedAddressId) &&
+      if (needsAddress && chooseSavedAddress && selectedAddressId && /^\d+$/.test(selectedAddressId) &&
           Number.isSafeInteger(savedId) && savedId > 0) {
         orderPayload.shipping_address_id = savedId;
         delete orderPayload.shipping;
       }
-      const buyerToken = getSession()?.token;
-      if (saas && !buyerToken) {
+      if ((saas || onPremCheckout) && !buyerToken) {
         const response = await fetch(`/api/orders/${encodeURIComponent(orderPayload.id)}/checkout/session`, {
           method: 'POST',
           headers: { 'x-requested-with': 'storefront' },
@@ -697,7 +729,9 @@ function CheckoutForm({
     e.preventDefault();
     setAuthMsg(null); setError(null); setLoading(true);
     try {
-      setSession(await loginWithOtp(email, otp));
+      const session = await loginWithOtp(email, otp);
+      setSession(session);
+      setFormBuyerToken(session?.token ?? null);
       setLoggedIn(true); setAuthMsg('Вход выполнен');
     } catch (err: any) { setError(String(err?.message || err)); }
     finally { setLoading(false); }
@@ -707,7 +741,7 @@ function CheckoutForm({
     if (!submitted) return;
 
     let addressValid = false;
-    if (loggedIn) {
+    if (chooseSavedAddress) {
       addressValid = !!selectedAddressId;
     } else {
       addressValid = useAutocomplete
@@ -720,7 +754,7 @@ function CheckoutForm({
     }
   }, [
     submitted,
-    loggedIn,
+    chooseSavedAddress,
     selectedAddressId,
     line1,
     city,
@@ -732,9 +766,11 @@ function CheckoutForm({
 
   if (acceptedOrder?.cartPreserved) {
     return <><Header sticky={false} /><main className="sf-container" style={{ paddingBlock: 24 }}>
-      <h1>Заказ уже создан</h1>
-      <p>Корзина сохранена. Откройте квитанцию существующего заказа.</p>
+      <h1>{acceptedOrder.cancelled ? 'Заказ отменён' : 'Заказ уже создан'}</h1>
+      <p>{acceptedOrder.cancelled ? 'Корзина сохранена. Вы можете вернуться к покупкам.' :
+        'Корзина сохранена. Откройте квитанцию существующего заказа.'}</p>
       <a href={acceptedOrder.href}>Открыть заказ</a>
+      {acceptedOrder.cancelled && <p><a href="/cart">Вернуться в корзину</a></p>}
     </main></>;
   }
 
@@ -794,7 +830,7 @@ function CheckoutForm({
           </ul>
         </div>
       )}
-      {(options || cdek) && <fieldset className="checkout-fulfillment" disabled={loading || !!unconfirmed || checkingProviders}>
+      {(options || cdek || onPremCheckout) && <fieldset className="checkout-fulfillment" disabled={loading || !!unconfirmed || checkingProviders}>
         <legend>Способ получения</legend>
         {(!options || options.delivery) && <div>
           <label><input type="radio" name="fulfillment" checked={needsAddress}
@@ -803,10 +839,10 @@ function CheckoutForm({
           </label>
           {options?.delivery?.description && <p>{options.delivery.description}</p>}
         </div>}
-        {options?.pickup && <div>
+        {pickupAvailable && <div>
           <label><input type="radio" name="fulfillment" checked={fulfillmentMethod === 'pickup'}
             onChange={() => { delivery.cancel(); setDeliveryChoice('pickup'); }} /> Самовывоз</label>
-          {fulfillmentMethod === 'pickup' && <p>{options.pickup}</p>}
+          {fulfillmentMethod === 'pickup' && options?.pickup && <p>{options.pickup}</p>}
         </div>}
         {cdek && !checkingProviders && <label><input type="radio" name="fulfillment" checked={carrier}
           onChange={() => setDeliveryChoice('carrier')} /> {deliveryMode === 'door'
@@ -905,7 +941,14 @@ function CheckoutForm({
         </div>}
         {needsAddress && <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 12 }}>
           <label style={{ display: 'block', fontWeight: 600 }}>Адрес</label>
-          {loggedIn ? (
+          {onPremCheckout && loggedIn && <fieldset disabled={loading || !!unconfirmed}>
+            <legend>Адрес доставки</legend>
+            <label><input type="radio" name="checkout-address-source" checked={!useSavedAddress}
+              onChange={() => setUseSavedAddress(false)} /> Ввести адрес</label>
+            <label><input type="radio" name="checkout-address-source" checked={useSavedAddress}
+              onChange={() => setUseSavedAddress(true)} /> Выбрать сохранённый адрес</label>
+          </fieldset>}
+          {chooseSavedAddress ? (
             <>
               {addressesLoading && (
                 <div style={{ padding: 8, color: '#6b7280', fontSize: 14 }}>Загрузка адресов...</div>
@@ -1104,13 +1147,14 @@ function CheckoutForm({
             : unconfirmed
             ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
             : <button type="submit" disabled={loading || checkingProviders || !canAct || !termsReady ||
-                (carrier && !carrierReady) || (needsAddress && loggedIn && (showNewAddressForm || addressesLoading))}
+                (carrier && !carrierReady) || (needsAddress && chooseSavedAddress && (showNewAddressForm || addressesLoading))}
               style={{ padding: "8px 12px" }}>
               {loading ? "Отправка..." : "Создать заказ"}
             </button>}
         </div>
       </form>
       {visibleError && <p role="alert" style={{ color: "#b00" }}>Ошибка: {visibleError}</p>}
+      {stockUnavailable && <p><a href="/cart">Проверить корзину</a></p>}
       </div>
     </>
   );

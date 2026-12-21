@@ -1,10 +1,20 @@
 import { sendProxyResponse } from '../../lib/server/proxy-response'
+import { onPremCheckoutConnection, submitOnPremCheckout } from '../../lib/server/on-prem-checkout'
 import { guestOrderSessionHeader, readGuestOrderSession, saveGuestOrderSession, validOrderId } from '../../lib/server/guest-order-session'
 import { withStore } from '../../lib/server/store-api'
 import { acceptsTerms, storeSaleTerms } from "../../lib/server/sale-terms";
 import { legalMode } from "../../lib/server/store-legal";
 
 export default withStore(async (req, res, store) => {
+  const onPremCheckout = onPremCheckoutConnection(store);
+  if (onPremCheckout !== undefined) {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return res.status(405).end();
+    }
+    if (req.headers['x-requested-with'] !== 'storefront') return res.status(403).end();
+    if (!onPremCheckout) return res.status(503).json({ error: 'order_checkout_unavailable' });
+  }
   const policy = req.method === "POST" ? await storeSaleTerms(store) : null;
   if (req.method === "POST" && legalMode() !== "pilot" && !policy?.terms) {
     return res.status(403).json({ error: "store_legal_unavailable" });
@@ -44,6 +54,7 @@ export default withStore(async (req, res, store) => {
       if (req.headers.authorization) headers.authorization = req.headers.authorization;
     }
   }
+  if (onPremCheckout) return submitOnPremCheckout(req, res, store, onPremCheckout, body);
   try {
     const url = new URL("orders", coreBase);
     const upstream = await store.fetchCore(url.toString(), {
