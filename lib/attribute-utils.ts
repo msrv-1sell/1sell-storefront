@@ -13,6 +13,11 @@ export function humanizeKey(key: string): string {
     .join(' ');
 }
 
+export function storefrontAttributeLabel(key: string, translate: (key: string) => string): string {
+  const builtIn = ['color', 'size', 'brand', 'material', 'gender'].includes(key);
+  return builtIn ? translate(key) : humanizeKey(key);
+}
+
 /**
  * Рендерит значение атрибута в читабельном виде
  * Массивы отображаются как чипы

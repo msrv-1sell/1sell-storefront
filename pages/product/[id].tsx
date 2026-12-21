@@ -12,6 +12,7 @@ import Header from "../../components/Header";
 import Gallery from "../../components/Gallery";
 import Breadcrumbs from "../../components/Breadcrumbs";
 import { useCart } from "../../lib/cart_context";
+import { useI18n } from "../../lib/i18n";
 
 export default function ProductPage() {
   const router = useRouter();
@@ -20,6 +21,7 @@ export default function ProductPage() {
   const [selection, setSelection] = useState<{ key: string; offerId?: string }>();
   const selectedOfferId = selection?.key === selectionKey ? selection.offerId : undefined;
   const { add: addToCart, isLoading: cartLoading } = useCart();
+  const { t } = useI18n();
 
   // Загружаем данные товара
   const { data: product, error: productError } = useSWR<Product>(
@@ -173,7 +175,7 @@ export default function ProductPage() {
                 color: '#6b7280', 
                 marginBottom: 16 
               }}>
-                Бренд: <span style={{ fontWeight: 500, color: '#374151' }}>{product.brand}</span>
+                {t('brand')}: <span style={{ fontWeight: 500, color: '#374151' }}>{product.brand}</span>
               </p>
             )}
 
@@ -185,7 +187,7 @@ export default function ProductPage() {
                   marginBottom: 8, 
                   color: '#111827' 
                 }}>
-                  Описание
+                  {t('product_description')}
                 </h2>
                 {descriptionHtml ? <SafeHtmlRenderer html={descriptionHtml} className="text-gray-600 leading-relaxed" /> : (
                   <p className="text-gray-600 leading-relaxed" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
@@ -197,7 +199,7 @@ export default function ProductPage() {
 
             {/* Селектор вариантов */}
             {linkedOfferUnavailable && !explicitOffer && <p role="status" style={{ marginBottom: 12 }}>
-              Вариант по ссылке недоступен. {offers.some(offer => canOrderOffer(offer)) && 'Выберите другой вариант.'}
+              {t('linked_variant_unavailable')}{' '}{offers.some(offer => canOrderOffer(offer)) && t('choose_another_variant')}
             </p>}
             <OfferSelector
               offers={offers}
@@ -250,7 +252,7 @@ export default function ProductPage() {
                     }
                   }}
                 >
-                  {!canAdd ? 'Нет в наличии' : cartLoading ? 'Добавление...' : 'В корзину'}
+                  {t(!canAdd ? 'variant_out_of_stock' : cartLoading ? 'cart_adding' : 'add_to_cart')}
                 </button>
               </div>
             )}
@@ -262,14 +264,14 @@ export default function ProductPage() {
           {/* Характеристики товара */}
           <SpecsTable
             attributes={product.specifications ?? product.attributes ?? {}}
-            title="Характеристики товара"
+            title={t('product_specs')}
           />
 
           {/* Атрибуты выбранного офера */}
           {selectedOffer && (
             <SpecsTable
               attributes={selectedOffer.specifications ?? selectedOffer.attributes ?? {}}
-              title="Характеристики варианта"
+              title={t('variant_specs')}
             />
           )}
         </div>

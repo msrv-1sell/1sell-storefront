@@ -1,5 +1,5 @@
 import React from 'react';
-import { humanizeKey, renderAttributeValue } from '../lib/attribute-utils';
+import { humanizeKey, renderAttributeValue, storefrontAttributeLabel } from '../lib/attribute-utils';
 import { useI18n } from '../lib/i18n';
 
 interface SpecsTableProps {
@@ -59,7 +59,7 @@ const SpecsTable: React.FC<SpecsTableProps> = ({
       
       {/* Универсальная версия - простой список */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        {attributeEntries.map(({ key, humanizedKey, renderedValue }) => (
+        {attributeEntries.map(({ key, renderedValue }) => (
           <div key={key} style={{ 
             padding: '12px', 
             backgroundColor: '#f9fafb', 
@@ -72,7 +72,7 @@ const SpecsTable: React.FC<SpecsTableProps> = ({
               marginBottom: '6px', 
               color: '#374151' 
             }}>
-              {key === 'color' ? t('color') : humanizedKey}
+              {storefrontAttributeLabel(key, t)}
             </div>
             <div style={{ fontSize: '14px', color: '#6b7280' }}>
               {Array.isArray(renderedValue) ? (

@@ -73,6 +73,8 @@ const core = createServer(async (req, res) => {
     return send(200, { ...seller, version: termsVersion })
   }
   if (path === '/api/v1/meta/auth-config') return send(200, { auth_mode: 'both', oauth_providers: [] })
+  if (path === '/api/v1/auth/signup' && req.method === 'POST') return send(202, { status: 'accepted' })
+  if (path === '/api/v1/auth/login' && req.method === 'POST') return send(401, { message: 'Синтетический отказ' })
   if (path === '/api/v1/meta/address-config') return send(200, { enabled: false })
   if (path === '/api/v1/agent-checkout/quotes/synthetic-quote' && req.method === 'GET') {
     return send(200, {
@@ -654,3 +656,139 @@ test('при переходе к агентскому расчёту и обно
   await expect(consent).not.toBeChecked()
   await expect(confirm).toBeDisabled()
 })
+
+for (const width of [320, 390, 1440]) {
+  test(`RU/EN обновляет помощника, варианты, корзину и форму входа при ширине ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const switchTo = async (target: 'ru' | 'en') => {
+      await page.getByRole('button', { name: target === 'en' ? 'RU' : 'EN', exact: true }).click()
+      await expect(page.locator('html')).toHaveAttribute('lang', target)
+    }
+
+    await page.goto('/cart')
+    await expect(page.getByRole('heading', { name: 'Корзина', exact: true })).toBeVisible()
+    await expect(page.getByText('Корзина пуста', { exact: true })).toBeVisible()
+    await switchTo('en')
+    await expect(page.getByRole('heading', { name: 'Cart', exact: true })).toBeVisible()
+    await expect(page.getByText('Your cart is empty', { exact: true })).toBeVisible()
+    await assertWidth(page, width)
+    await switchTo('ru')
+
+    assistantEnabled = true
+    assistantReply = { status: 200, body: { shopping: true, items: [{
+      product_id: product.id, offer_id: 'blue-offer', title: product.title,
+      size: '18 л', color: 'Синий', amount_kopecks: 125050, available_quantity: 4,
+      ...privateBilling,
+    }] } }
+    productOffers = offers.map(offer => ({ ...offer, attributes: { ...offer.attributes, size: '18 л', material: 'Нейлон' } }))
+    let statusReads = 0
+    let releaseResponse!: () => void
+    const pause = new Promise<void>(resolve => { releaseResponse = resolve })
+    await page.route('**/api/assistant', async route => {
+      if (route.request().method() === 'GET') {
+        statusReads++
+        return route.continue()
+      }
+      const response = await route.fetch()
+      await pause
+      await route.fulfill({ response })
+    })
+    await page.goto('/catalog')
+    const assistant = page.getByRole('region', { name: /^(Помощник по подбору товаров|Shopping assistant)$/ })
+    const query = assistant.getByRole('textbox')
+    await expect(assistant.getByText(/Не вводите в запрос личные данные/)).toBeVisible()
+    await expect(assistant.getByRole('link', { name: privacyLabel })).toHaveAttribute('href', privacyUrl)
+    await query.fill('Рюкзак для поездки')
+    try {
+      await assistant.getByRole('button', { name: 'Подобрать товары' }).click()
+      await expect(assistant.getByRole('button', { name: 'Подбираем…' })).toBeDisabled()
+      await switchTo('en')
+      await expect(assistant.getByRole('heading', { name: 'Shopping assistant' })).toBeVisible()
+      await expect(assistant.getByText(/Keep personal details/)).toBeVisible()
+      await expect(assistant.getByRole('link', { name: 'Privacy policy' })).toHaveAttribute('href', privacyUrl)
+      await expect(assistant.getByRole('textbox', { name: 'What are you looking for?' })).toHaveValue('Рюкзак для поездки')
+      await expect(assistant.getByRole('button', { name: 'Finding products…' })).toBeDisabled()
+      await expect.poll(() => assistantPosts).toBe(1)
+    } finally { releaseResponse() }
+    const results = assistant.getByRole('list', { name: 'Suggested products' })
+    await expect(results.getByRole('link', { name: product.title })).toBeVisible()
+    await expect(results).toContainText('Color Синий')
+    await expect(results).toContainText('Size 18 л')
+    await expect(results).toContainText(/1\s250,50\s*₽/)
+    await expect(results).not.toContainText(/12345|29000/)
+    await switchTo('ru')
+    await expect(assistant.getByRole('list', { name: 'Результаты подбора' })).toContainText('Цвет Синий')
+    expect(assistantPosts).toBe(1)
+
+    assistantReply = { status: 503, body: {} }
+    await assistant.getByRole('button', { name: 'Подобрать товары' }).click()
+    await expect(assistant).toContainText('Помощник временно недоступен')
+    await switchTo('en')
+    await expect(assistant).toContainText('The shopping assistant is temporarily unavailable.')
+    await expect(assistant.getByRole('link', { name: 'Browse the catalog' })).toBeVisible()
+    assistantReply = { status: 429, body: { error: { code: 'ai_token_limit_reached', details: privateBilling } } }
+    await assistant.getByRole('button', { name: 'Find products' }).click()
+    await expect(assistant).toContainText('The shopping assistant has reached its limit.')
+    await expect(assistant.getByRole('button', { name: 'Find products' })).toBeDisabled()
+    await expect(assistant).not.toContainText(/12345|29000|buy tokens/i)
+    await assertWidth(page, width)
+    expect(assistantPosts).toBe(3)
+    expect(statusReads).toBe(1)
+
+    await page.getByRole('link', { name: product.title, exact: true }).click()
+    await expect(page.getByRole('heading', { name: product.title, exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Product variants' })).toBeVisible()
+    const blue = page.getByRole('button', { name: /Color\s*Синий/ })
+    await blue.click()
+    await expect(blue).toHaveAttribute('aria-pressed', 'true')
+    await expect(blue).toContainText(/Size\s*18 л/)
+    await expect(blue).toContainText(/Material:\s*Нейлон/)
+    await expect(blue).toContainText('RUB')
+    await switchTo('ru')
+    await expect(page.getByRole('button', { name: /Цвет\s*Синий/ })).toHaveAttribute('aria-pressed', 'true')
+    await switchTo('en')
+    await page.getByRole('button', { name: 'Add to cart', exact: true }).click()
+    await expect.poll(() => items).toMatchObject([{ offer_id: 'blue-offer', qty: 1 }])
+    await assertWidth(page, width)
+    await page.locator('header').getByRole('link', { name: /^Cart/ }).click()
+    await expect(page.getByRole('heading', { name: 'Cart', exact: true })).toBeVisible()
+    await expect(page.getByRole('spinbutton', { name: `Quantity for ${product.title}, Цвет Синий` })).toHaveValue('1')
+    await expect(page.getByText('Цвет Синий', { exact: true })).toBeVisible()
+    await expect(page.getByText('1250.50 ₽').last()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Promo code' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Proceed to checkout' })).toBeVisible()
+    await switchTo('ru')
+    await expect(page.getByRole('heading', { name: 'Корзина', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Удалить', exact: true })).toBeVisible()
+    await assertWidth(page, width)
+
+    await page.locator('header').getByRole('link', { name: 'Войти', exact: true }).click()
+    const form = page.locator('#main')
+    await expect(form.getByRole('heading', { name: 'Вход в аккаунт' })).toBeVisible()
+    const email = 'buyer@example.test'
+    await form.getByLabel('Email', { exact: true }).fill(email)
+    await switchTo('en')
+    await expect(form.getByRole('heading', { name: 'Sign in to your account' })).toBeVisible()
+    await expect(form.getByRole('link', { name: 'Privacy policy' })).toHaveAttribute('href', privacyUrl)
+    await expect(form.getByLabel('Email', { exact: true })).toHaveValue(email)
+    await form.getByRole('button', { name: 'Password', exact: true }).click()
+    await form.getByLabel('Password', { exact: true }).fill('synthetic-password')
+    await form.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Could not sign in' })).toBeVisible()
+    await form.getByRole('button', { name: 'Forgot your password?' }).click()
+    await expect(form.getByRole('button', { name: 'Get a code' })).toBeVisible()
+    await form.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await form.getByRole('button', { name: 'Code', exact: true }).click()
+    await form.getByRole('button', { name: 'Send code', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'We sent a code to your email address.' })).toBeVisible()
+    await form.getByLabel('Verification code').fill('0123')
+    await switchTo('ru')
+    await expect(form.getByLabel('Код подтверждения')).toHaveValue('0123')
+    await form.getByRole('button', { name: 'Подтвердить', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Неверный или просроченный код' })).toBeVisible()
+    await assertWidth(page, width)
+    expect(orders).toHaveLength(0)
+    expect(paymentPosts).toBe(0)
+  })
+}

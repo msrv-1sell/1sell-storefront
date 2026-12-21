@@ -91,11 +91,11 @@ export function StoreUnavailable({ checkout = false }: { checkout?: boolean }) {
   </section>
 }
 
-export function PrivacyPolicyLink({ notice }: { notice: PrivacyNotice }) {
+export function PrivacyPolicyLink({ notice, lang = 'ru' }: { notice: PrivacyNotice; lang?: 'ru' | 'en' }) {
   return (
     <span className="store-privacy-notice">
-      <a href={notice.url} target="_blank" rel="noopener noreferrer">Политика обработки персональных данных</a>
-      {' '}<span>Редакция политики {notice.version}</span>
+      <a href={notice.url} target="_blank" rel="noopener noreferrer">{lang === 'en' ? 'Privacy policy' : 'Политика обработки персональных данных'}</a>
+      {' '}<span>{lang === 'en' ? 'Policy version' : 'Редакция политики'} {notice.version}</span>
     </span>
   )
 }

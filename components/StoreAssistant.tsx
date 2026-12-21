@@ -1,27 +1,30 @@
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
+import { useI18n } from '../lib/i18n';
 import type { AssistantResult } from '../lib/store-assistant';
 import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms';
 import styles from './StoreAssistant.module.css';
 
 const failureMessages = {
-  exhausted: 'Лимит ИИ-помощника исчерпан. Подбор через каталог доступен.',
-  disabled: 'Помощник недоступен. Подбор через каталог доступен.',
-  rateLimited: 'Слишком много запросов. Попробуйте чуть позже или продолжите поиск в каталоге.',
-  unavailable: 'Помощник временно недоступен. Подбор через каталог доступен.',
+  exhausted: 'assistant_exhausted',
+  disabled: 'assistant_disabled',
+  rateLimited: 'assistant_rate_limited',
+  unavailable: 'assistant_unavailable',
 };
 
 const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 });
 
 export default function StoreAssistant() {
+  const { t, lang } = useI18n();
   const { privacy, optionalFeaturesAllowed } = useStorePolicies();
   const [enabled, setEnabled] = useState(false);
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<AssistantResult['items']>([]);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState<'assistant_refine' | 'assistant_empty' | null>(null);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<keyof typeof failureMessages | null>(null);
   const blocked = failure === 'exhausted' || failure === 'disabled';
+  const locale = lang === 'en' ? 'en-US' : 'ru-RU';
 
   useEffect(() => {
     if (!optionalFeaturesAllowed) return;
@@ -38,7 +41,7 @@ export default function StoreAssistant() {
     event.preventDefault();
     if (!optionalFeaturesAllowed || pending || blocked) return;
     setPending(true);
-    setMessage('');
+    setMessage(null);
     setItems([]);
     setFailure(null);
     try {
@@ -53,8 +56,8 @@ export default function StoreAssistant() {
       }
       const result = await response.json() as AssistantResult;
       setItems(result.items);
-      if (!result.shopping) setMessage('Опишите, какой товар вам нужен. Можно указать цвет, размер и бюджет.');
-      else if (!result.items.length) setMessage('В наличии нет товаров по этим условиям. Попробуйте изменить запрос.');
+      if (!result.shopping) setMessage('assistant_refine');
+      else if (!result.items.length) setMessage('assistant_empty');
     } catch {
       setFailure('unavailable');
     } finally {
@@ -65,36 +68,37 @@ export default function StoreAssistant() {
   if (!optionalFeaturesAllowed || !enabled || privacy === undefined) return null;
   return (
     <section className={styles.panel} aria-labelledby="store-assistant-title">
-      <h2 id="store-assistant-title">Помощник по подбору товаров</h2>
+      <h2 id="store-assistant-title">{t('assistant_title')}</h2>
       <p id="store-assistant-privacy">
-        Не вводите в запрос личные данные, например имя, телефон или адрес.
-        {privacy && <> <PrivacyPolicyLink notice={privacy} /></>}
+        {t('assistant_privacy')}
+        {privacy && <> <PrivacyPolicyLink notice={privacy} lang={lang} /></>}
       </p>
       <form className={styles.form} onSubmit={search}>
         <div className={styles.query}>
-          <label htmlFor="store-assistant-query">Что ищете?</label>
+          <label htmlFor="store-assistant-query">{t('assistant_query')}</label>
           <input id="store-assistant-query" aria-describedby="store-assistant-privacy" value={query} onChange={event => setQuery(event.target.value)}
-            required minLength={2} maxLength={240} placeholder="Синий рюкзак до 3 000 ₽" disabled={pending || blocked} />
+            required minLength={2} maxLength={240} placeholder={t('assistant_example')} disabled={pending || blocked} />
         </div>
         <button className="sf-button--primary" disabled={pending || blocked} type="submit">
-          {pending ? 'Подбираем…' : 'Подобрать товары'}
+          {t(pending ? 'assistant_pending' : 'assistant_submit')}
         </button>
       </form>
       <div aria-live="polite" aria-busy={pending}>
-        {(failure || message) && <p className={styles.message}>{failure ? failureMessages[failure] : message}</p>}
-        {items.length > 0 && <ul className={styles.results} aria-label="Результаты подбора">
+        {failure && <p className={styles.message}>{t(failureMessages[failure])}</p>}
+        {message && <p className={styles.message}>{t(message)}</p>}
+        {items.length > 0 && <ul className={styles.results} aria-label={t('assistant_results')}>
           {items.map(item => <li className="sf-card" key={item.offer_id}>
             <Link href={{ pathname: '/product/[id]', query: { id: item.product_id, offer: item.offer_id } }}>{item.title}</Link>
             <div className={styles.details}>
-              {item.color && <span>Цвет {item.color}</span>}
-              {item.size && <span>Размер {item.size}</span>}
+              {item.color && <span>{t('color')} {item.color}</span>}
+              {item.size && <span>{t('size')} {item.size}</span>}
               <span>{rubles.format(item.amount_kopecks / 100)}</span>
-              <span>В наличии {item.available_quantity.toLocaleString('ru-RU')} шт.</span>
+              <span>{t('assistant_available')} · {item.available_quantity.toLocaleString(locale)}</span>
             </div>
           </li>)}
         </ul>}
       </div>
-      {failure && <a className={styles.catalogLink} href="#catalog-results">Перейти к товарам каталога</a>}
+      {failure && <a className={styles.catalogLink} href="#catalog-results">{t('assistant_catalog_link')}</a>}
     </section>
   );
 }

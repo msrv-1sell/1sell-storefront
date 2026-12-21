@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react'
-import { useToast } from '../lib/toast'
+import React, { useState, useEffect, useId, useMemo, useRef } from 'react'
+import { useToast, type Toast } from '../lib/toast'
 import { setSession, Session } from '../lib/session'
-import { loginWithOtp } from '../lib/otp'
+import { loginWithOtp, OtpLoginError } from '../lib/otp'
+import { useI18n } from '../lib/i18n'
+import { buyerLoginCopy } from './buyer-login-copy'
 import { useAuthConfig } from '../lib/hooks/useAuthConfig'
 import { updateOAuthConfig } from '../lib/oauth_utils'
 import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms'
@@ -12,10 +14,17 @@ interface LoginFormProps {
   orderHistoryOnly?: boolean
 }
 
+type LoginNotice = Exclude<keyof typeof buyerLoginCopy.ru, 'resendIn'>
+
 type LoginMethod = 'password' | 'otp' | 'google' | 'vk'
 
 const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnly = false }) => {
   const { privacy } = useStorePolicies()
+  const { lang } = useI18n()
+  const labels = buyerLoginCopy[lang]
+  const currentLanguage = useRef(lang)
+  const fieldId = useId()
+  useEffect(() => { currentLanguage.current = lang }, [lang])
   const [method, setMethod] = useState<LoginMethod>('otp')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -29,6 +38,12 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
   const [resetCode, setResetCode] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const { show } = useToast()
+  function notify(type: Toast['type'], key: LoginNotice, ...serverText: unknown[]) {
+    const language = currentLanguage.current
+    const detail = language === 'ru' ? serverText.find(value => typeof value === 'string' && value.trim()) : undefined
+    show({ type, text: typeof detail === 'string' ? detail : buyerLoginCopy[language][key] })
+  }
+
   const { config: authConfig, isLoading: configLoading } = useAuthConfig(!orderHistoryOnly)
 
   const { otpEnabled, passwordEnabled } = useMemo(() => {
@@ -81,7 +96,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
   const sendOTP = async () => {
     if (!emailValid) {
-      show({ type: 'error', text: 'Введите корректный email' })
+      notify('error', 'validEmail')
       return
     }
 
@@ -98,14 +113,13 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
       if (response.ok) {
         setOtpSent(true)
         setCountdown(60) // 60 секунд до повторной отправки
-        show({ type: 'success', text: orderHistoryOnly
-          ? 'Если для этого аккаунта доступен вход, код придёт на почту.'
-          : 'OTP код отправлен на email' })
+        notify('success', orderHistoryOnly ? 'historyCodeRequested' : 'otpSent')
       } else {
-        show({ type: 'error', text: orderHistoryOnly ? 'Не удалось запросить код для входа' : data.error || 'Ошибка отправки OTP' })
+        if (orderHistoryOnly) notify('error', 'historyCodeRequestFailed')
+        else notify('error', 'otpSendFailed', data.error)
       }
     } catch (error) {
-      show({ type: 'error', text: 'Ошибка сети' })
+      notify('error', 'networkError')
     } finally {
       setLoading(false)
     }
@@ -113,7 +127,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
   const verifyOTP = async () => {
     if (!otp || otp.length !== 4) {
-      show({ type: 'error', text: 'Введите 4-значный код' })
+      notify('error', 'enterFourDigitCode')
       return
     }
 
@@ -122,10 +136,10 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
       const session = await loginWithOtp(email, otp, orderHistoryOnly)
       setSession(session)
       onLogin(session)
-      show({ type: 'success', text: 'Вход выполнен успешно' })
+      notify('success', 'signedIn')
       onClose?.()
     } catch (error) {
-      show({ type: 'error', text: error instanceof Error ? error.message : 'Не удалось войти по коду' })
+      notify('error', error instanceof OtpLoginError ? error.code : 'otpLoginFailed')
     } finally {
       setLoading(false)
     }
@@ -134,12 +148,12 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
   const handlePasswordLogin = async () => {
     if (!emailValid) {
-      show({ type: 'error', text: 'Введите корректный email' })
+      notify('error', 'validEmail')
       return
     }
 
     if (!password) {
-      show({ type: 'error', text: 'Введите пароль' })
+      notify('error', 'enterPassword')
       return
     }
 
@@ -159,7 +173,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
       if (response.ok) {
         if (!data || typeof data !== 'object' || typeof (data as any).access_token !== 'string') {
-          show({ type: 'error', text: 'Core API не вернул access_token' })
+          notify('error', 'sessionUnavailable')
           return
         }
 
@@ -169,14 +183,14 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
         }
         setSession(session)
         onLogin(session)
-        show({ type: 'success', text: 'Вход выполнен успешно' })
+        notify('success', 'signedIn')
 
         onClose?.()
       } else {
-        show({ type: 'error', text: data.error || 'Ошибка входа' })
+        notify('error', 'loginFailed', data.error)
       }
     } catch (error) {
-      show({ type: 'error', text: 'Ошибка сети' })
+      notify('error', 'networkError')
     } finally {
       setLoading(false)
     }
@@ -184,17 +198,17 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
   const handlePasswordRegister = async () => {
     if (!emailValid) {
-      show({ type: 'error', text: 'Введите корректный email' })
+      notify('error', 'validEmail')
       return
     }
 
     if (!password) {
-      show({ type: 'error', text: 'Введите пароль' })
+      notify('error', 'enterPassword')
       return
     }
 
     if (password.length < 8) {
-      show({ type: 'error', text: 'Пароль должен содержать минимум 8 символов' })
+      notify('error', 'passwordTooShort')
       return
     }
 
@@ -220,7 +234,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
       if (response.ok) {
         if (response.status === 202) {
-          show({ type: 'info', text: data.message || 'На почту отправлен код подтверждения. Введите его, чтобы завершить регистрацию.' })
+          notify('info', 'registrationCodeSent', data.message)
           if (otpEnabled) {
             setMethod('otp')
             setOtp('')
@@ -233,7 +247,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
         }
 
         if (!data || typeof data !== 'object' || typeof (data as any).access_token !== 'string') {
-          show({ type: 'error', text: 'Core API не вернул access_token' })
+          notify('error', 'sessionUnavailable')
           return
         }
 
@@ -243,13 +257,13 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
         }
         setSession(session)
         onLogin(session)
-        show({ type: 'success', text: 'Регистрация выполнена успешно' })
+        notify('success', 'registered')
         onClose?.()
       } else {
-        show({ type: 'error', text: data.error || data.message || 'Ошибка регистрации' })
+        notify('error', 'registrationFailed', data.error, data.message)
       }
     } catch (error) {
-      show({ type: 'error', text: 'Ошибка сети' })
+      notify('error', 'networkError')
     } finally {
       setLoading(false)
     }
@@ -257,7 +271,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
   const handlePasswordResetRequest = async () => {
     if (!emailValid) {
-      show({ type: 'error', text: 'Введите корректный email' })
+      notify('error', 'validEmail')
       return
     }
 
@@ -278,15 +292,15 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
       }
 
       if (response.ok) {
-        show({ type: 'info', text: data.message || 'Письмо с кодом отправлено на указанный email.' })
+        notify('info', 'resetCodeSent', data.message)
         setResetStep('confirm')
         setResetCode('')
         setNewPassword('')
       } else {
-        show({ type: 'error', text: data.error || data.message || 'Не удалось отправить код' })
+        notify('error', 'resetCodeRequestFailed', data.error, data.message)
       }
     } catch (error) {
-      show({ type: 'error', text: 'Ошибка сети' })
+      notify('error', 'networkError')
     } finally {
       setLoading(false)
     }
@@ -294,12 +308,12 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
   const handlePasswordResetConfirm = async () => {
     if (!resetCodeValid) {
-      show({ type: 'error', text: 'Введите код из письма' })
+      notify('error', 'enterEmailCode')
       return
     }
 
     if (!newPasswordValid) {
-      show({ type: 'error', text: 'Пароль должен содержать минимум 8 символов' })
+      notify('error', 'passwordTooShort')
       return
     }
 
@@ -321,14 +335,14 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
       if (response.ok) {
         if (typeof data.status !== 'string') {
-          show({ type: 'error', text: data?.message || 'Не удалось сменить пароль' })
+          notify('error', 'resetFailed', data?.message)
           return
         }
 
         const statusValue = data.status.toLowerCase()
 
         if (statusValue === 'ok') {
-          show({ type: 'success', text: data.message || 'Пароль изменён. Войдите с новым паролем.' })
+          notify('success', 'resetSucceeded', data.message)
           setShowReset(false)
           setResetStep('request')
           setResetCode('')
@@ -340,16 +354,16 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
         }
 
         if (statusValue === 'invalid') {
-          show({ type: 'error', text: data.message || 'Неверный или уже использованный код подтверждения' })
+          notify('error', 'invalidResetCode', data.message)
           return
         }
 
-        show({ type: 'error', text: data.message || 'Не удалось сменить пароль' })
+        notify('error', 'resetFailed', data.message)
       } else {
-        show({ type: 'error', text: data.error || data.message || 'Не удалось сменить пароль' })
+        notify('error', 'resetFailed', data.error, data.message)
       }
     } catch (error) {
-      show({ type: 'error', text: 'Ошибка сети' })
+      notify('error', 'networkError')
     } finally {
       setLoading(false)
     }
@@ -383,10 +397,10 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
         textAlign: 'center',
         color: '#111827'
       }}>
-        {orderHistoryOnly ? 'Вход для просмотра заказов' : 'Вход в аккаунт'}
+        {orderHistoryOnly ? labels.orderHistoryTitle : labels.title}
       </h2>
-      {privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
-      {orderHistoryOnly && <p>Укажите почту аккаунта, с которого оформляли заказ в этом магазине.</p>}
+      {privacy && <p><PrivacyPolicyLink notice={privacy} lang={lang} /></p>}
+      {orderHistoryOnly && <p>{labels.orderHistoryHelp}</p>}
 
       {/* Выбор метода входа */}
       {!orderHistoryOnly && !configLoading && (
@@ -414,7 +428,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                 boxShadow: method === 'password' ? '0 1px 2px rgba(0,0,0,0.05)' : 'none'
               }}
             >
-              Пароль
+              {labels.password}
             </button>
           ) : null}
           {otpEnabled ? (
@@ -433,7 +447,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                 boxShadow: method === 'otp' ? '0 1px 2px rgba(0,0,0,0.05)' : 'none'
               }}
             >
-              Код
+              {labels.code}
             </button>
           ) : null}
         </div>
@@ -441,7 +455,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
 
       {/* Email ввод */}
       <div style={{ marginBottom: 16 }}>
-        <label style={{ 
+        <label htmlFor={`${fieldId}-email`} style={{
           display: 'block', 
           fontSize: 14, 
           fontWeight: 500, 
@@ -450,7 +464,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
         }}>
           Email
         </label>
-        <input
+        <input id={`${fieldId}-email`}
           type="email"
           value={email}
           readOnly={orderHistoryOnly && otpSent}
@@ -472,7 +486,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
         />
         {email && !emailValid && (
           <div style={{ color: '#dc2626', fontSize: 12, marginTop: 4 }}>
-            Введите корректный email
+            {labels.validEmail}
           </div>
         )}
       </div>
@@ -480,20 +494,20 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
       {/* Пароль ввод (только для метода password) */}
       {method === 'password' && (
         <div style={{ marginBottom: 16 }}>
-          <label style={{ 
+          <label htmlFor={`${fieldId}-password`} style={{
             display: 'block', 
             fontSize: 14, 
             fontWeight: 500, 
             marginBottom: 6,
             color: '#374151'
           }}>
-            Пароль
+            {labels.password}
           </label>
-          <input
+          <input id={`${fieldId}-password`}
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Введите пароль"
+            placeholder={labels.enterPassword}
             style={{
               width: '100%',
               padding: '12px 16px',
@@ -529,7 +543,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
               padding: 0,
             }}
           >
-            Забыли пароль?
+            {labels.forgotPassword}
           </button>
         )}
         </div>
@@ -538,16 +552,16 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
       {/* OTP ввод */}
       {method === 'otp' && (!orderHistoryOnly || otpSent) && (
         <div style={{ marginBottom: 16 }}>
-          <label style={{ 
+          <label htmlFor={`${fieldId}-otp`} style={{
             display: 'block', 
             fontSize: 14, 
             fontWeight: 500, 
             marginBottom: 6,
             color: '#374151'
           }}>
-            Код подтверждения
+            {labels.confirmationCode}
           </label>
-          <input
+          <input id={`${fieldId}-otp`}
             type="text"
             value={otp}
             onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 4))}
@@ -585,7 +599,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
             {resetStep === 'request' ? (
               <>
                 <div style={{ fontSize: 13, color: '#374151' }}>
-                  Введите email, мы отправим код для восстановления пароля.
+                  {labels.resetRequestHelp}
                 </div>
                 <button
                   onClick={handlePasswordResetRequest}
@@ -601,7 +615,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                     cursor: emailValid ? 'pointer' : 'not-allowed'
                   }}
                 >
-                  {loading ? 'Отправка...' : 'Получить код'}
+                  {loading ? labels.sending : labels.getCode}
                 </button>
                 <button
                   onClick={handleResetCancel}
@@ -615,19 +629,19 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                   }}
                   disabled={loading}
                 >
-                  Отмена
+                  {labels.cancel}
                 </button>
               </>
             ) : (
               <>
                 <div style={{ fontSize: 13, color: '#374151' }}>
-                  Введите код из письма и новый пароль.
+                  {labels.resetConfirmHelp}
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 4 }}>
-                    Код подтверждения
+                  <label htmlFor={`${fieldId}-resetCode`} style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 4 }}>
+                    {labels.confirmationCode}
                   </label>
-                  <input
+                  <input id={`${fieldId}-resetCode`}
                     value={resetCode}
                     onChange={(e) => setResetCode(e.target.value)}
                     placeholder="0000"
@@ -643,14 +657,14 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                   />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 4 }}>
-                    Новый пароль
+                  <label htmlFor={`${fieldId}-newPassword`} style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 4 }}>
+                    {labels.newPassword}
                   </label>
-                  <input
+                  <input id={`${fieldId}-newPassword`}
                     type="password"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Минимум 8 символов"
+                    placeholder={labels.minPassword}
                     style={{
                       width: '100%',
                       padding: '10px 14px',
@@ -678,7 +692,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                       cursor: (!resetCodeValid || !newPasswordValid) ? 'not-allowed' : 'pointer'
                     }}
                   >
-                    {loading ? 'Сохранение...' : 'Сменить пароль'}
+                    {loading ? labels.saving : labels.resetPassword}
                   </button>
                   <button
                     onClick={handleResetCancel}
@@ -694,7 +708,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                     }}
                     disabled={loading}
                   >
-                    Отмена
+                    {labels.cancel}
                   </button>
                 </div>
               </>
@@ -718,7 +732,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                 transition: 'background-color 0.2s'
               }}
             >
-              {loading ? (isRegistering ? 'Регистрация...' : 'Вход...') : (isRegistering ? 'Зарегистрироваться' : 'Войти')}
+              {loading ? (isRegistering ? labels.registering : labels.signingIn) : (isRegistering ? labels.register : labels.signIn)}
             </button>
             <button
               onClick={() => setIsRegistering(!isRegistering)}
@@ -734,7 +748,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                 transition: 'all 0.2s'
               }}
             >
-              {isRegistering ? 'Вход' : 'Регистрация'}
+              {isRegistering ? labels.loginTab : labels.registerTab}
             </button>
           </div>
         ) : (
@@ -755,7 +769,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                   cursor: emailValid ? 'pointer' : 'not-allowed'
                 }}
               >
-                {loading ? 'Отправка...' : 'Отправить код'}
+                {loading ? labels.sending : labels.sendCode}
               </button>
             ) : (
               <button
@@ -773,7 +787,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                   cursor: otp.length === 4 ? 'pointer' : 'not-allowed'
                 }}
               >
-                {loading ? 'Проверка...' : 'Подтвердить'}
+                {loading ? labels.verifying : labels.confirm}
               </button>
             )}
             
@@ -792,7 +806,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
                   cursor: 'pointer'
                 }}
               >
-                Повторить
+                {labels.resend}
               </button>
             )}
           </div>
@@ -805,7 +819,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
             color: '#6b7280',
             marginTop: 8
           }}>
-            Повторная отправка через {countdown}с
+            {labels.resendIn(countdown)}
           </div>
         )}
       </div>
@@ -823,7 +837,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
             color: '#6b7280',
             marginBottom: 12
           }}>
-            Или войдите через
+            {labels.signInWith}
           </div>
           
           <div style={{ display: 'flex', gap: 8 }}>

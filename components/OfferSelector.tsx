@@ -1,6 +1,7 @@
 import React from 'react';
 import { canOrderOffer, type Offer } from '../lib/api';
-import { humanizeKey, renderAttributeValue } from '../lib/attribute-utils';
+import { renderAttributeValue, storefrontAttributeLabel } from '../lib/attribute-utils';
+import { useI18n } from '../lib/i18n';
 
 interface OfferSelectorProps {
   offers: Offer[];
@@ -17,6 +18,7 @@ function attributeText(value: unknown) {
 }
 
 export default function OfferSelector({ offers, selectedOfferId, onOfferChange, showSingle = false, className = '', style }: OfferSelectorProps) {
+  const { t } = useI18n();
   if (!offers?.length || (offers.length === 1 && !showSingle)) return null;
 
   const groupedOffers = offers.reduce((groups, offer, index) => {
@@ -30,7 +32,7 @@ export default function OfferSelector({ offers, selectedOfferId, onOfferChange, 
 
   return (
     <div className={className} style={style}>
-      <h3 className="offer-selector-heading">Варианты товара</h3>
+      <h3 className="offer-selector-heading">{t('product_variants')}</h3>
       <div className="offer-selector">
         {Object.entries(groupedOffers).map(([key, offerGroup]) => {
           const selected = offerGroup.find(offer => selectedOfferId !== undefined && offer.id === selectedOfferId);
@@ -42,8 +44,8 @@ export default function OfferSelector({ offers, selectedOfferId, onOfferChange, 
           const size = attributes.find(([key]) => key === 'size') ?? attributes.find(([key]) => /size|размер/i.test(key));
           const color = attributes.find(([key]) => key === 'color') ?? attributes.find(([key]) => /color|цвет/i.test(key));
           const options = [
-            { label: 'Размер', value: attributeText(size?.[1]) },
-            { label: 'Цвет', value: attributeText(color?.[1]) },
+            { label: t('size'), value: attributeText(size?.[1]) },
+            { label: t('color'), value: attributeText(color?.[1]) },
           ].filter(option => option.value);
           const details = attributes.filter(([key]) => !/size|размер|color|цвет/i.test(key));
 
@@ -64,7 +66,7 @@ export default function OfferSelector({ offers, selectedOfferId, onOfferChange, 
                 )}
                 {details.map(([key, value]) => (
                   <span key={key} className="offer-selector-detail">
-                    <span>{humanizeKey(key)}:</span>{' '}{attributeText(value)}
+                    <span>{storefrontAttributeLabel(key, t)}:</span>{' '}{attributeText(value)}
                   </span>
                 ))}
               </span>

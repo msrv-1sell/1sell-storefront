@@ -6,11 +6,13 @@ import { createRoot } from 'react-dom/client';
 
 import OfferSelector from '../../components/OfferSelector';
 import type { Offer } from '../../lib/api';
+import { I18nProvider } from '../../lib/i18n';
 
 function renderOffers(offers: Offer[], selectedOfferId: string, onOfferChange: (offer: Offer) => void) {
   const container = document.createElement('div');
   const root = createRoot(container);
-  flushSync(() => root.render(React.createElement(OfferSelector, { offers, selectedOfferId, onOfferChange })));
+  const selector = React.createElement(OfferSelector, { offers, selectedOfferId, onOfferChange });
+  flushSync(() => root.render(React.createElement(I18nProvider, { children: selector })));
   return { buttons: Array.from(container.querySelectorAll('button')), close: () => flushSync(() => root.unmount()) };
 }
 
