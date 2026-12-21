@@ -9,6 +9,12 @@ import Header from '../../components/Header'
 import { validOrderId } from '../../lib/server/guest-order-session'
 import { legalMode } from '../../lib/server/store-legal'
 import { orderHistoryLoginHref } from '../../lib/buyer-session'
+import { useI18n } from '../../lib/i18n'
+
+const copy = {
+  ru: { title: 'Статус заказа', missing: 'Укажите номер заказа.' },
+  en: { title: 'Order status', missing: 'Enter the order ID.' },
+}
 
 type Props = { orderId: string | null; testPayment?: boolean; canSignInForOrders?: boolean }
 
@@ -27,6 +33,8 @@ export default function CheckoutReturn({ orderId, testPayment, canSignInForOrder
 }
 
 function StorefrontOrderStatus({ orderId: id, testPayment, canSignInForOrders }: Props) {
+  const { lang } = useI18n()
+  const labels = copy[lang]
   const [receipt, setReceipt] = useState<SaleTermsReceipt>()
   useEffect(() => {
     if (id) setReceipt(readStoredSaleTermsReceipt(id))
@@ -35,10 +43,9 @@ function StorefrontOrderStatus({ orderId: id, testPayment, canSignInForOrders }:
     <>
       <Header />
       <main style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
-        <h1>Статус заказа</h1>
-        {testPayment && <p>В магазине включена тестовая оплата через ЮKassa.</p>}
-        {id ? <OrderPayment orderId={id} showSaleTermsVersion saleTermsReceipt={receipt}
-          signInHref={canSignInForOrders ? orderHistoryLoginHref() : undefined} /> : <p>Укажите номер заказа.</p>}
+        <h1>{labels.title}</h1>
+        {id ? <OrderPayment orderId={id} showSaleTermsVersion saleTermsReceipt={receipt} allowCancel testPayment={testPayment}
+          signInHref={canSignInForOrders ? orderHistoryLoginHref() : undefined} /> : <p>{labels.missing}</p>}
       </main>
     </>
   )

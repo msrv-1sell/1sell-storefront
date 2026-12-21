@@ -96,7 +96,11 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
           setCurrentOrder({ ...baseOrder, saleTermsVersion: undefined })
           if (managed) setAccessLost(true)
         }
-        const message = cancelPayload?.message || cancelPayload?.error || 'Не удалось отменить заказ.'
+        const message = saas
+          ? (cancelResponse.status === 409
+            ? (lang === 'ru' ? 'Этот заказ уже нельзя отменить.' : 'This order can no longer be cancelled.')
+            : (lang === 'ru' ? 'Не удалось отменить заказ.' : 'Could not cancel the order.'))
+          : cancelPayload?.message || cancelPayload?.error || 'Не удалось отменить заказ.'
         throw new Error(String(message))
       }
 
@@ -124,12 +128,22 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
     } finally {
       setIsCancelling(false)
     }
-  }, [currentOrder, token, managed])
+  }, [currentOrder, token, managed, saas, lang])
+
+  const markCancelled = useCallback(() => {
+    setCurrentOrder(previous => ({ ...previous, status: 'cancelled', payment_status: 'cancelled', payment_url: null }))
+  }, [])
+  const legacyCancel = token && (managed
+    ? currentOrder.status === 'new' && (manualPayment ? canCancelManualPayment(manualPayment) : manualStatus === 404)
+    : !saas || currentOrder.status === 'new') && <button onClick={handleCancel} disabled={isCancelling}>
+      {isCancelling ? 'Отмена…' : 'Отменить'}
+    </button>
 
   const paymentSummary = <>
     <p>Статус платежа: {currentOrder.payment_status ?? '—'}</p>
     <RefundSummary summary={currentOrder.refund_summary} />
     {currentOrder.payment_url && !isPaidOrRefunded(currentOrder.payment_status) &&
+      (!saas || !['unavailable', 'cancelled', 'reconciliation_required'].includes(currentOrder.payment_status ?? '')) &&
       <a href={currentOrder.payment_url}>Перейти к оплате</a>}
   </>
 
@@ -141,10 +155,11 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
         <p style={{ overflowWrap: 'anywhere' }}>Принята версия условий {currentOrder.saleTermsVersion}</p>}
       {manualPayment ? <OnPremPaymentSummary details={manualPayment} lang={lang} /> : saas && token
         ? <OrderPayment
-          key={currentOrder.status}
           orderId={currentOrder.id}
-          notFoundFallback={paymentSummary}
+          notFoundFallback={<>{paymentSummary}{legacyCancel}</>}
           disabled={isCancelling}
+          allowCancel={currentOrder.status === 'new'}
+          onOrderCancelled={markCancelled}
         />
         : (!managed || manualStatus === 404) && paymentSummary}
       {managed && manualStatus === 502 && <p role="status">{lang === 'ru'
@@ -156,11 +171,7 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
         <div style={{ marginBottom: 8, color: '#b42318' }}>{cancelError}</div>
       )}
       <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-        {token && (managed
-          ? currentOrder.status === 'new' && (manualPayment ? canCancelManualPayment(manualPayment) : manualStatus === 404)
-          : !saas || currentOrder.status === 'new') && <button onClick={handleCancel} disabled={isCancelling}>
-          {isCancelling ? 'Отмена…' : 'Отменить'}
-        </button>}
+        {!saas && legacyCancel}
         <button onClick={() => {
           for (const it of items) {
             const id = (it.sku || it.offer_id || '') as string

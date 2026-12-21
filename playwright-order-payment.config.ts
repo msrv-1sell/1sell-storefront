@@ -12,7 +12,7 @@ export default defineConfig({
     command: 'npm exec --no -- next start --hostname 127.0.0.1 --port 3101',
     url: 'http://127.0.0.1:3101',
     env: {
-      SAAS_VERIFIED_DOMAINS: '{"127.0.0.1":"test-shop"}',
+      SAAS_VERIFIED_DOMAINS: '{"127.0.0.1":"test-shop","localhost":"other-shop"}',
       CORE_API_BASE_URL: 'http://127.0.0.1:3102/api/v1/',
       STORE_SALE_TERMS: '{}',
     },

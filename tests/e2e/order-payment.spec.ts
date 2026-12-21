@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext } from '@playwright/test'
 import { createServer, type Server } from 'node:http'
 
 const providerUrl = 'https://payment.example.test/synthetic-order'
@@ -15,6 +15,17 @@ const historyGuest = 'synthetic-history-guest'
 const partialRefund = { currency: 'RUB', refunded_amount: '250.25', pending_amount: '100.10' }
 const confirmedRefund = { currency: 'RUB', refunded_amount: '350.35', pending_amount: '0.00' }
 const fullRefund = { currency: 'RUB', refunded_amount: '1000.00', pending_amount: '0.00' }
+const otherStore = 'http://localhost:3101'
+const requestMarker = { 'x-requested-with': 'storefront' }
+type FixtureCheckout = {
+  buyer?: string
+  session?: string
+  payment: string
+  reserve: string
+  releases: number
+  paymentPosts: number
+}
+const cancellableOrders = new Map<string, FixtureCheckout>()
 let core: Server
 let saved: { id: string; key: string; session: string } | undefined
 let guestPaymentPosts = 0
@@ -36,12 +47,14 @@ test.beforeAll(async () => {
       res.writeHead(status, { 'content-type': 'application/json' })
       res.end(JSON.stringify(body))
     }
-    if (req.headers.host !== '127.0.0.1') return json(404, {})
+    const host = req.headers.host
+    if (host !== '127.0.0.1' && host !== 'localhost') return json(404, {})
     if (req.url === '/api/v1/meta/sale-terms') {
+      const tenant_id = host === 'localhost' ? 'other-shop' : 'test-shop'
       if (publishedEdition) {
         const document = (name: string) => `https://docs.example.test/${encodeURIComponent(publishedEdition!)}/${name}`
         return json(200, {
-          tenant_id: 'test-shop', version: publishedEdition, document_url: document('offer'),
+          tenant_id, version: publishedEdition, document_url: document('offer'),
           sale_settings: {
             seller: { name: `Магазин ${publishedEdition}`, inn: '0000000000', registrationNumber: '0000000000000',
               address: 'Учебный адрес', email: 'seller@example.test' },
@@ -50,7 +63,7 @@ test.beforeAll(async () => {
           },
         })
       }
-      return json(200, { tenant_id: 'test-shop', version: null, document_url: null })
+      return json(200, { tenant_id, version: null, document_url: null })
     }
     if (req.url === '/api/v1/meta/auth-config') return json(200, { auth_mode: 'password', oauth_providers: [] })
     if (req.url === '/api/v1/auth/login' && req.method === 'POST') return json(200, { access_token: historyBuyer })
@@ -61,6 +74,39 @@ test.beforeAll(async () => {
     }
 
     const url = new URL(req.url ?? '/', 'http://core.test')
+    const fixturePath = /^\/api\/v1\/orders\/(web-cancel-[a-z0-9-]+)(\/checkout\/payment|\/cancel)?$/.exec(url.pathname)
+    if (fixturePath) {
+      const [, id, operation] = fixturePath
+      const fixture = cancellableOrders.get(`${host}/${id}`)
+      const actorMatches = fixture && (fixture.buyer
+        ? req.headers.authorization === fixture.buyer && !req.headers['x-guest-order-session']
+        : !req.headers.authorization && req.headers['x-guest-order-session'] === fixture.session)
+      if (!actorMatches) return json(404, { error: 'order_not_found' })
+
+      if (operation === '/cancel' && req.method === 'POST') {
+        if (fixture.reserve !== 'released') {
+          if (fixture.reserve !== 'held' || !['unavailable', 'not_started'].includes(fixture.payment)) {
+            return json(409, { error: 'order_cannot_be_cancelled' })
+          }
+          fixture.payment = 'cancelled'
+          fixture.reserve = 'released'
+          fixture.releases++
+        }
+        return json(200, { id, status: 'cancelled' })
+      }
+      if (operation === '/checkout/payment') {
+        if (req.method === 'POST') fixture.paymentPosts++
+        return json(200, {
+          order_id: id, amount: host === '127.0.0.1' ? '1150.00' : '2350.00', currency: 'RUB',
+          payment_status: fixture.payment, reservation_state: fixture.reserve, next_action: null,
+        })
+      }
+      if (req.method === 'GET' && !operation && fixture.buyer) {
+        return json(200, { id, status: fixture.reserve === 'released' ? 'cancelled' : 'new', items: [] })
+      }
+      return json(405, {})
+    }
+
     const historyPath = /^\/api\/v1\/(orders|guest-orders)\/(history-a|history-b|history-legacy)(\/cancel)?$/.exec(url.pathname)
     if (historyPath) {
       const [, resource, id, cancel] = historyPath
@@ -133,6 +179,15 @@ test.beforeAll(async () => {
       for await (const chunk of req) body += chunk
       const { id, sale_terms_acceptance } = JSON.parse(body)
       const key = req.headers['idempotency-key']
+      if (typeof id === 'string' && id.startsWith('web-cancel-') && key === id) {
+        const buyer = req.headers.authorization
+        if (!buyer && typeof session !== 'string') return json(401, {})
+        cancellableOrders.set(`${host}/${id}`, {
+          buyer, session: typeof session === 'string' ? session : undefined,
+          payment: 'unavailable', reserve: 'held', releases: 0, paymentPosts: 0,
+        })
+        return json(201, { id, status: 'new', total: 1150 })
+      }
       if (typeof session !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(session) || typeof key !== 'string') {
         return json(400, {})
       }
@@ -189,9 +244,125 @@ test.beforeEach(async ({ context, baseURL }) => {
   historyCancelled = false
   onHistoryRead = undefined
   deniedGuestPayment = false
+  cancellableOrders.clear()
   await context.route('**/*', route =>
-    new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort(),
+    [baseURL, otherStore].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort(),
   )
+})
+
+async function createCancellationFixture(request: APIRequestContext, origin: string, id: string, buyer?: string) {
+  const headers = buyer ? { ...requestMarker, authorization: `Bearer ${buyer}` } : requestMarker
+  if (!buyer) {
+    const prepared = await request.post(`${origin}/api/orders/${id}/checkout/session`, { headers })
+    expect(prepared.status()).toBe(204)
+  }
+  const result = await request.post(`${origin}/api/orders`, {
+    headers, data: { id, items: [{ offer_id: 'sample', qty: 1 }] },
+  })
+  expect(result.status()).toBe(201)
+  return cancellableOrders.get(`${new URL(origin).hostname}/${id}`)!
+}
+
+for (const width of [390, 1440]) {
+  test(`unavailable guest payment offers only safe cancellation for that store at ${width}px`, async ({
+    page, baseURL, context, browser,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const id = `web-cancel-guest-${width}`
+    const order = await createCancellationFixture(page.request, baseURL!, id)
+    const otherOrder = await createCancellationFixture(page.request, otherStore, id)
+    const returnPath = `/checkout/return?order_id=${id}&paid=1`
+    const cancelPath = `/api/orders/${id}/cancel`
+    await page.goto(returnPath)
+    const cancelButton = page.getByRole('button', { name: 'Отменить заказ', exact: true })
+    await expect(page.getByText('Оплата сейчас недоступна', { exact: true })).toBeVisible()
+    await expect(page.getByText('Сумма заказа 1150.00 RUB')).toBeVisible()
+    await expect(page.getByText('К оплате', { exact: false })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Перейти к оплате' })).toHaveCount(0)
+    await expect(cancelButton).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+
+    const stranger = await browser.newContext()
+    try {
+      const publicPage = await stranger.newPage()
+      await publicPage.goto(baseURL + returnPath)
+      await expect(publicPage.getByText('Не удалось проверить оплату заказа')).toBeVisible()
+      await expect(publicPage.getByText('1150.00 RUB', { exact: false })).toHaveCount(0)
+      await expect(publicPage.getByRole('button', { name: 'Отменить заказ' })).toHaveCount(0)
+      expect((await stranger.request.post(baseURL + cancelPath, { headers: requestMarker })).status()).toBe(401)
+      const cookie = (await context.cookies(baseURL + '/api/orders'))
+        .find(candidate => candidate.name.startsWith('sf_guest_order_'))!
+      expect((await stranger.request.post(otherStore + cancelPath, { headers: {
+        ...requestMarker, cookie: `${cookie.name}=${cookie.value}`,
+      } })).status()).toBe(401)
+    } finally {
+      await stranger.close()
+    }
+
+    expect((await page.request.post(cancelPath)).status()).toBe(403)
+    expect((await page.request.post(cancelPath, { headers: { ...requestMarker, 'sec-fetch-site': 'same-site' } })).status()).toBe(403)
+    const cancellation = page.waitForResponse(response => response.url().endsWith(cancelPath) && response.request().method() === 'POST')
+    await cancelButton.click()
+    expect((await cancellation).status()).toBe(200)
+    await expect(page.getByText('Заказ отменён. Резерв снят.', { exact: true })).toBeVisible()
+    await expect(cancelButton).toHaveCount(0)
+    await expect(page.getByText('Оплата подтверждена', { exact: true })).toHaveCount(0)
+
+    const replays = await Promise.all([1, 2].map(() => page.request.post(cancelPath, { headers: requestMarker })))
+    expect(replays.map(response => response.status())).toEqual([200, 200])
+    expect(order).toMatchObject({ releases: 1, reserve: 'released', paymentPosts: 0 })
+    const second = await context.newPage()
+    await second.goto(otherStore + returnPath)
+    await expect(second.getByText('Сумма заказа 2350.00 RUB')).toBeVisible()
+    await expect(second.getByRole('button', { name: 'Отменить заказ', exact: true })).toBeVisible()
+    expect(otherOrder).toMatchObject({ releases: 0, reserve: 'held', paymentPosts: 0 })
+  })
+}
+
+test('a guest cancellation conflict hides the stale action and requires a fresh read', async ({ page, baseURL }) => {
+  const id = 'web-cancel-race'
+  const order = await createCancellationFixture(page.request, baseURL!, id)
+  await page.goto(`/checkout/return?order_id=${id}`)
+  const cancel = page.getByRole('button', { name: 'Отменить заказ', exact: true })
+  await expect(cancel).toBeVisible()
+  order.payment = 'reconciliation_required'
+  await cancel.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Этот заказ уже нельзя отменить. Обновите статус заказа.' })).toBeVisible()
+  await expect(cancel).toHaveCount(0)
+  await page.getByRole('button', { name: 'Обновить статус оплаты' }).click()
+  await expect(page.getByText('Требуется сверка платежа', { exact: true })).toBeVisible()
+  await expect(cancel).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Перейти к оплате' })).toHaveCount(0)
+  expect(order).toMatchObject({ releases: 0, reserve: 'held', paymentPosts: 0 })
+})
+
+test('a signed-in buyer sees current cancellation availability in the order card in English', async ({ page, baseURL }) => {
+  const id = 'web-cancel-signed'
+  const order = await createCancellationFixture(page.request, baseURL!, id, buyerToken)
+  await page.addInitScript(token => {
+    localStorage.setItem('lang', 'en')
+    localStorage.setItem('sf_session_v1', JSON.stringify({ email: 'buyer@example.test', token }))
+  }, buyerToken)
+  order.payment = 'pending'
+  await page.goto(`/orders/${id}`)
+  await expect(page.getByText('Payment in progress', { exact: true })).toBeVisible()
+  const cancel = page.getByRole('button', { name: 'Cancel order', exact: true })
+  await expect(cancel).toHaveCount(0)
+  order.payment = 'succeeded'
+  order.reserve = 'consumed'
+  await page.getByRole('button', { name: 'Refresh payment status' }).click()
+  await expect(page.getByText('Payment confirmed', { exact: true })).toBeVisible()
+  await expect(cancel).toHaveCount(0)
+  expect(order.releases).toBe(0)
+
+  const freshId = 'web-cancel-signed-unavailable'
+  const unpaid = await createCancellationFixture(page.request, baseURL!, freshId, buyerToken)
+  await page.goto(`/orders/${freshId}`)
+  await expect(page.getByText('Payment is currently unavailable', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Proceed to payment' })).toHaveCount(0)
+  await cancel.click()
+  await expect(page.getByText('Order cancelled. Reservation released.', { exact: true })).toBeVisible()
+  expect(unpaid).toMatchObject({ releases: 1, reserve: 'released', paymentPosts: 0 })
 })
 
 test('guest retries order creation and reconciles payment after returning from the provider', async ({ page }) => {

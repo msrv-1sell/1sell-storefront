@@ -2,6 +2,7 @@ import fetchFromNode from 'cross-fetch'
 import { createMocks } from 'node-mocks-http'
 import orders from '../pages/api/orders'
 import orderDetail from '../pages/api/orders/[id]'
+import cancel from '../pages/api/orders/[id]/cancel'
 import accountOrders from '../pages/api/account/orders'
 import payment from '../pages/api/orders/[id]/checkout/payment'
 import prepare from '../pages/api/orders/[id]/checkout/session'
@@ -32,6 +33,76 @@ beforeEach(() => {
 })
 
 afterEach(() => { process.env = originalEnv })
+
+test('SaaS cancellation sends the scoped guest cookie to the verified host and projects only the approved result', async () => {
+  const prepared = createMocks({ method: 'POST', query: { id }, headers })
+  await prepare(prepared.req, prepared.res)
+  expect(prepared.res.statusCode).toBe(204)
+  const [name, session] = String(prepared.res.getHeader('Set-Cookie')).split(';')[0].split('=')
+  const cookies = { [name]: session }
+  for (const [incoming, orderId, expected] of [
+    [{ host }, id, 403],
+    [{ ...headers, 'sec-fetch-site': 'cross-site' }, id, 403],
+    [{ ...headers, 'sec-fetch-site': 'same-site' }, id, 403],
+    [{ ...headers, host: otherHost }, id, 401],
+    [headers, 'different-order', 401],
+    [{ ...headers, authorization: 'Basic invalid' }, id, 401],
+  ] as const) {
+    const attempt = createMocks({ method: 'POST', query: { id: orderId }, headers: incoming })
+    attempt.req.cookies = cookies
+    await cancel(attempt.req, attempt.res)
+    expect(attempt.res.statusCode).toBe(expected)
+    expect(attempt.res.getHeader('Cache-Control')).toBe('private, no-store')
+  }
+  const forged = createMocks({ method: 'POST', query: { id, token: session }, headers: { ...headers, [sessionHeader]: session } })
+  await cancel(forged.req, forged.res)
+  expect(forged.res.statusCode).toBe(401)
+  expect(upstream).not.toHaveBeenCalled()
+
+  for (const status of [200, 409, 404]) {
+    upstream.mockResolvedValueOnce(Response.json({ id, status: 'cancelled', guest_email: 'private-test-field' }, {
+      status, headers: { [sessionHeader]: 'private-header' },
+    }))
+    const attempt = createMocks({
+      method: 'POST', query: { id, token: 'ignored' }, body: { status: 'paid' },
+      headers: { ...headers, 'sec-fetch-site': 'same-origin', [sessionHeader]: 'client-session' },
+    })
+    attempt.req.cookies = cookies
+    await cancel(attempt.req, attempt.res)
+    expect(attempt.res.statusCode).toBe(status)
+    expect(attempt.res._getJSONData()).toEqual(status === 200 ? { id, status: 'cancelled' } : { error: 'order_cancel_rejected' })
+    expect(attempt.res.getHeader(sessionHeader)).toBeUndefined()
+    const [url, init] = upstream.mock.calls.slice(-1)[0]!
+    expect(url).toBe(`https://core.example.test/api/v1/orders/${id}/cancel`)
+    expect(init).toMatchObject({ method: 'POST', redirect: 'error', cache: 'no-store' })
+    expect(init?.body).toBeUndefined()
+    const outbound = new Headers(init?.headers)
+    expect(outbound.get('host')).toBe(host)
+    expect(outbound.get(sessionHeader)).toBe(session)
+    expect(outbound.has('authorization')).toBe(false)
+  }
+})
+
+test('SaaS cancellation never retries a refused buyer as a guest or accepts a different result ID', async () => {
+  const prepared = createMocks({ method: 'POST', query: { id }, headers })
+  await prepare(prepared.req, prepared.res)
+  const [name, session] = String(prepared.res.getHeader('Set-Cookie')).split(';')[0].split('=')
+  const buyer = { ...headers, authorization: 'Bearer buyer-token' }
+  for (const [reply, expected] of [
+    [Response.json({ error: 'private-test-field' }, { status: 401 }), 401],
+    [Response.json({ id: 'foreign-order', status: 'cancelled' }), 502],
+  ] as const) {
+    upstream.mockResolvedValueOnce(reply)
+    const attempt = createMocks({ method: 'POST', query: { id }, headers: buyer })
+    attempt.req.cookies = { [name]: session }
+    await cancel(attempt.req, attempt.res)
+    expect(attempt.res.statusCode).toBe(expected)
+    const outbound = new Headers(upstream.mock.calls.slice(-1)[0]?.[1]?.headers)
+    expect(outbound.get('authorization')).toBe('Bearer buyer-token')
+    expect(outbound.has(sessionHeader)).toBe(false)
+  }
+  expect(upstream).toHaveBeenCalledTimes(2)
+})
 
 test('retries creation with the same guest session and scopes that session to the order and host', async () => {
   const provision = createMocks({ method: 'POST', query: { id }, headers })

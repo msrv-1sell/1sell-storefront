@@ -331,8 +331,8 @@ describe('Покупка через агента', () => {
       .mockResolvedValueOnce(jsonResponse(200, { ...payment, order_id: 'order-b', refund_summary: confirmedRefund }))
       .mockResolvedValueOnce(jsonResponse(403, { refund_summary: fullRefund }))
 
-    await act(async () => root.render(<CheckoutReturn orderId="order-a" />))
-    await act(async () => root.render(<CheckoutReturn orderId="order-b" />))
+    await act(async () => root.render(<I18nProvider><CheckoutReturn orderId="order-a" /></I18nProvider>))
+    await act(async () => root.render(<I18nProvider><CheckoutReturn orderId="order-b" /></I18nProvider>))
     expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
     await act(async () => finishFirstRequest(jsonResponse(200, { ...payment, order_id: 'order-a', refund_summary: partialRefund })))
     expect(container.textContent).toContain('Возвращено: 350.35 RUB')
@@ -351,7 +351,7 @@ describe('Покупка через агента', () => {
         order_id: 'guest-order', payment_status: 'succeeded', amount: '1000.00', currency: 'RUB',
         ...(refund !== undefined && { refund_summary: refund }),
       }))
-      await act(async () => root.render(<CheckoutReturn orderId="guest-order" />))
+      await act(async () => root.render(<I18nProvider><CheckoutReturn orderId="guest-order" /></I18nProvider>))
       expect(fetchMock.mock.calls[0][1].headers.has('authorization')).toBe(false)
       expect(container.textContent).toContain('Оплата подтверждена')
       expect(container.textContent).not.toMatch(/Возвращено|Возврат в обработке|К оплате/)
