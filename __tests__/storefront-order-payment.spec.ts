@@ -17,6 +17,9 @@ const id = 'web-test-order'
 const headers = { host, 'x-requested-with': 'storefront' }
 const sessionHeader = 'X-Guest-Order-Session'
 const metadata = () => Response.json({ tenant_id: 'shop', version: null, document_url: null })
+const paymentState = {
+  order_id: id, amount: '1000.00', currency: 'RUB', payment_status: 'requires_action', reservation_state: 'held',
+}
 
 beforeEach(() => {
   upstream.mockReset()
@@ -66,7 +69,7 @@ test('retries creation with the same guest session and scopes that session to th
   expect(upstream).toHaveBeenCalledTimes(4)
 
   const refundSummary = { currency: 'RUB', refunded_amount: '250.25', pending_amount: '100.10' }
-  upstream.mockResolvedValueOnce(Response.json({ order_id: id, amount: '1000.00', currency: 'RUB', refund_summary: refundSummary }))
+  upstream.mockResolvedValueOnce(Response.json({ ...paymentState, refund_summary: refundSummary }))
   const start = createMocks({ method: 'POST', query: { id }, headers, body: { amount: 1 } })
   start.req.cookies = cookies
   await payment(start.req, start.res)
@@ -90,7 +93,7 @@ test('stores a Core-issued guest session and preserves buyer authorization for o
   expect(String(created.res.getHeader('Set-Cookie'))).toContain(`=${session};`)
   expect(created.res.getHeader(sessionHeader)).toBeUndefined()
 
-  upstream.mockResolvedValueOnce(Response.json({ order_id: 'buyer-order' }))
+  upstream.mockResolvedValueOnce(Response.json({ ...paymentState, order_id: 'buyer-order' }))
   const buyer = createMocks({ method: 'GET', query: { id: 'buyer-order' }, headers: {
     host, authorization: 'Bearer buyer-token', [sessionHeader]: session,
   } })
@@ -164,7 +167,7 @@ test('checkout payment forwards acceptance on a successful guest GET and drops i
   await prepare(provision.req, provision.res)
   const [name, session] = String(provision.res.getHeader('Set-Cookie')).split(';')[0].split('=')
   for (const [method, status] of [['GET', 200], ['POST', 200], ['GET', 401]] as const) {
-    upstream.mockResolvedValueOnce(Response.json({ order_id: id }, { status, headers: detailHeaders }))
+    upstream.mockResolvedValueOnce(Response.json(paymentState, { status, headers: detailHeaders }))
     const { req, res } = createMocks({ method, query: { id }, headers })
     req.cookies = { [name]: session }
     await payment(req, res)
@@ -173,6 +176,29 @@ test('checkout payment forwards acceptance on a successful guest GET and drops i
     expect(res.getHeader('Cache-Control')).toBe('private, no-store')
     expect(res.getHeader('Set-Cookie')).toBeUndefined()
     expect(res.getHeader('X-Internal-Trace')).toBeUndefined()
+  }
+})
+
+test('projects only payment display fields and sends an HTTPS redirect only on authorized POST', async () => {
+  const redirect = { type: 'redirect', redirect_url: 'https://provider.example.test/checkout' }
+  const raw = {
+    ...paymentState, payment_id: 'synthetic-internal', client_secret: 'synthetic-secret',
+    next_action: { ...redirect, client_secret: 'synthetic-secret' },
+  }
+  const expected: { method: 'GET' | 'POST'; body: object; upstreamStatus?: number; status: number; action: typeof redirect | null }[] = [
+    { method: 'GET', body: raw, status: 200, action: null },
+    { method: 'POST', body: raw, status: 200, action: redirect },
+    { method: 'POST', body: { ...raw, next_action: { ...redirect, redirect_url: 'http://provider.example.test' } }, status: 200, action: null },
+    { method: 'GET', body: { ...raw, order_id: 'another-order', payment_status: 'succeeded' }, status: 502, action: null },
+    { method: 'GET', body: { ...raw, error: 'synthetic-secret' }, upstreamStatus: 403, status: 403, action: null },
+  ]
+  for (const { method, body, upstreamStatus, status, action } of expected) {
+    upstream.mockResolvedValueOnce(Response.json(body, { status: upstreamStatus }))
+    const { req, res } = createMocks({ method, query: { id }, headers: { ...headers, authorization: 'Bearer buyer-token' } })
+    await payment(req, res)
+    expect(res.statusCode).toBe(status)
+    expect(res._getJSONData()).toEqual(status === 200
+      ? { ...paymentState, next_action: action } : { error: 'order_payment_unavailable' })
   }
 })
 

@@ -9,7 +9,11 @@ const offer = { offer_id: 'sample-offer', title: 'Учебный товар', qt
 const carts = new Map<string, { id: string; items: typeof offer[]; version: number }>()
 let orderId: string | undefined
 let orderReads = 0
+let legacyPaymentCalls = 0
 let storefront: ChildProcess
+const buyerPaymentOrder = 'verified-buyer-order'
+const unpaidOrder = 'unpaid-buyer-order'
+const legacySecret = 'synthetic-technical-marker'
 
 const core = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://core.test')
@@ -58,11 +62,24 @@ const core = createServer(async (req, res) => {
       const order = await body()
       if (order.items?.[0]?.offer_id !== offer.offer_id || order.sale_terms_acceptance) return json(422, {})
       orderId = order.id
-      return json(201, { id: orderId, status: 'new', total: offer.price })
+      return json(201, { id: orderId, status: 'new', total: offer.price, client_secret: legacySecret })
     }
     default:
+      if (url.pathname.startsWith('/api/v1/payments/')) {
+        legacyPaymentCalls++
+        return json(200, { status: 'succeeded', client_secret: legacySecret })
+      }
       if (url.pathname.startsWith('/api/v1/orders/')) {
         orderReads++
+        if (req.headers.authorization === 'Bearer synthetic-order-owner') {
+          if (url.pathname === '/api/v1/orders/' + buyerPaymentOrder) {
+            return json(200, { id: buyerPaymentOrder, status: 'paid', payment_status: 'succeeded', total: 250 })
+          }
+          if (url.pathname === '/api/v1/orders/' + unpaidOrder) {
+            return json(200, { id: unpaidOrder, status: 'paid', payment_status: 'pending', total: 250 })
+          }
+          return json(404, { error: legacySecret })
+        }
         return json(401, {})
       }
       return json(404, {})
@@ -102,15 +119,32 @@ test('on-prem принимает заказ, очищает свою корзи�
   expect((await request.delete(origin + '/api/cart?' + new URLSearchParams({ cart_id: cartId }), { headers: clearHeaders })).status()).toBe(404)
   expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([offer])
 
-  await page.goto(origin + '/checkout')
+  await page.goto(origin + '/checkout?paid=1&debug=1&order_id=' + buyerPaymentOrder)
   await expect(page.locator('.checkout-item-row')).toContainText(offer.title)
+  await expect(page.getByText('Оплата подтверждена', { exact: false })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Создать платёж|Подтвердить оплату|Оплата через провайдера/ })).toHaveCount(0)
   await page.locator('#checkout-name').fill('Учебный Покупатель')
   await page.locator('#checkout-email').fill('buyer@example.test')
   for (const [field, value] of [['Строка адреса', 'Учебная улица, 1'], ['Город', 'Тестоград'], ['Индекс', '000000'], ['Страна', 'RU']]) {
     await page.getByPlaceholder(field, { exact: true }).fill(value)
   }
+  let releaseClear!: () => void
+  const canClear = new Promise<void>(resolve => { releaseClear = resolve })
+  await page.route(origin + '/api/cart', async route => {
+    if (route.request().method() === 'DELETE') await canClear
+    await route.continue()
+  })
+  const clearing = page.waitForRequest(request => request.url() === origin + '/api/cart' && request.method() === 'DELETE')
   const cleared = page.waitForResponse(response => response.url() === origin + '/api/cart' && response.request().method() === 'DELETE')
-  await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+  try {
+    await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+    await clearing
+    await expect(page.getByRole('button', { name: 'Отправка...' })).toBeDisabled()
+    await expect(page.locator('pre')).toHaveCount(0)
+    await expect(page.locator('body')).not.toContainText(legacySecret)
+  } finally {
+    releaseClear()
+  }
   expect((await cleared).status()).toBe(204)
   await expect(page).toHaveURL(/\/order-status\?id=/)
   const accepted = page.getByRole('heading', { name: `Заказ №${orderId} принят`, exact: true })
@@ -122,7 +156,6 @@ test('on-prem принимает заказ, очищает свою корзи�
   await page.reload()
   await page.getByRole('button', { name: 'Проверить', exact: true }).click()
   await expect(accepted).toBeVisible()
-  expect(orderReads).toBe(0)
   expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([])
 
   const otherTab = await context.newPage()
@@ -130,6 +163,46 @@ test('on-prem принимает заказ, очищает свою корзи�
   await expect(otherTab.getByText('Заказ недоступен.')).toBeVisible()
   await expect(otherTab.getByRole('heading', { name: /принят/ })).toHaveCount(0)
   expect((await request.get(origin + '/api/orders/' + orderId)).status()).toBe(401)
+  expect(orderReads).toBe(1)
+})
+
+test('on-prem ignores forged payment flags, retires debug routes and trusts only a matching buyer order', async ({ page, request }) => {
+  for (const [method, path] of [
+    ['POST', '/api/payments/intent'], ['POST', '/api/payments/confirm'], ['GET', '/api/payments/status'],
+    ['POST', '/api/payments/provider/create'], ['POST', '/api/payments/provider/confirm'],
+    ['GET', '/payments/provider/' + legacySecret + '?paid=1&return_url=https://outside.example.test/'],
+  ]) {
+    const response = await request.fetch(origin + path, { method, maxRedirects: 0 })
+    expect(response.status()).toBe(404)
+    expect(response.headers()['cache-control']).toBe('private, no-store')
+    expect(response.headers().location).toBeUndefined()
+    expect(await response.text()).not.toContain(legacySecret)
+  }
+  expect(legacyPaymentCalls).toBe(0)
+
+  const returnPage = await page.goto(origin + '/checkout/return?paid=1&order_id=' + buyerPaymentOrder)
+  expect(returnPage?.status()).toBe(404)
+  await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
+  await page.goto(origin + '/order-status?paid=1&id=' + buyerPaymentOrder)
+  await expect(page.getByText('Заказ недоступен.')).toBeVisible()
+  await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
+
+  await page.evaluate(() => localStorage.setItem('sf_session_v1', JSON.stringify({
+    email: 'owner@example.test', token: 'synthetic-order-owner',
+  })))
+  await page.reload()
+  await expect(page.getByText('Оплата подтверждена', { exact: true })).toBeVisible()
+  const lookup = page.getByRole('textbox', { name: 'ID заказа' })
+  await lookup.fill(unpaidOrder)
+  await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Проверить', exact: true }).click()
+  await expect(page.getByText('#' + unpaidOrder)).toBeVisible()
+  await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
+  await lookup.fill('foreign-order')
+  await page.getByRole('button', { name: 'Проверить', exact: true }).click()
+  await expect(page.getByText('Заказ недоступен.')).toBeVisible()
+  await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
+  await expect(page.locator('body')).not.toContainText(legacySecret)
 })
 
 test('order lookup and a long receipt fit narrow and wide screens in both languages', async ({ page }) => {

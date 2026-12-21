@@ -14,7 +14,7 @@ import { useShippingQuote } from "../lib/hooks/useShippingQuote";
 import { createStoreApi } from "../lib/server/store-api";
 import { resolveStoreWithCore } from "../lib/server/store-domain";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { ApiResponseError, createOrder, Order, createPaymentIntent, confirmPayment } from "../lib/api";
+import { ApiResponseError, createOrder } from "../lib/api";
 import { useRouter } from "next/router";
 import { useCart } from "../lib/cart_context";
 import { getSession, setSession } from "../lib/session";
@@ -193,17 +193,10 @@ function CheckoutForm({
   const orderAttempt = useRef<string | null>(null);
   const submittingOrder = useRef(false);
   const [unconfirmed, setUnconfirmed] = useState<CheckoutSubmission>();
-  const [result, setResult] = useState<Order | null>(null);
+  const [orderHref, setOrderHref] = useState<string>();
   const [error, setError] = useState<string | null>(null);
   const [recipientError, setRecipientError] = useState<RecipientField>();
   const [loading, setLoading] = useState(false);
-  const [paymentIntent, setPaymentIntent] = useState<string | null>(null);
-  const [clientSecret, setClientSecret] = useState<string | null>(null);
-  const [redirectToken, setRedirectToken] = useState<string | null>(null);
-  const [paymentStatus, setPaymentStatus] = useState<string | null>(null);
-  const [providerStatus, setProviderStatus] = useState<string | null>(null);
-  const [providerMessage, setProviderMessage] = useState<string | null>(null);
-  const [isPaid, setIsPaid] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -401,7 +394,6 @@ function CheckoutForm({
     onAttempt?.();
     orderAttempt.current = null;
     setUnconfirmed(undefined);
-    setResult(order);
     const oid = order.id || payload.id;
     const target = saas
       ? `/checkout/return?order_id=${encodeURIComponent(oid)}`
@@ -422,6 +414,7 @@ function CheckoutForm({
     } catch {
       // The order is already saved even if the cart could not be cleared.
     }
+    setOrderHref(target);
     try {
       await router.push(target);
     } catch {
@@ -509,7 +502,6 @@ function CheckoutForm({
     if (submittingOrder.current || unconfirmed || providerRequest.current) return;
     setError(null);
     setRecipientError(undefined);
-    setResult(null);
     if (!termsReady) {
       setError("Подтвердите действующую версию условий продажи");
       return;
@@ -681,25 +673,6 @@ function CheckoutForm({
     }
   }
 
-  async function createPayment(e: React.MouseEvent) {
-    e.preventDefault();
-    setError(null);
-    setResult(null);
-    setPaymentStatus(null);
-    setProviderStatus(null);
-    setProviderMessage(null);
-    setLoading(true);
-    try {
-      const intent = await createPaymentIntent(1000);
-      setPaymentIntent(intent.payment_intent);
-      setClientSecret(intent.client_secret);
-    } catch (err: any) {
-      setError(String(err?.message || err));
-    } finally {
-      setLoading(false);
-    }
-  }
-
   async function sendOtp(e: React.MouseEvent) {
     e.preventDefault();
     setAuthMsg(null); setError(null); setLoading(true);
@@ -720,104 +693,6 @@ function CheckoutForm({
       setLoggedIn(true); setAuthMsg('Вход выполнен');
     } catch (err: any) { setError(String(err?.message || err)); }
     finally { setLoading(false); }
-  }
-
-  async function confirm(e: React.MouseEvent) {
-    e.preventDefault();
-    if (!paymentIntent) return;
-    setError(null);
-    setPaymentStatus(null);
-    setProviderStatus(null);
-    setProviderMessage(null);
-    setLoading(true);
-    try {
-      const res: any = await confirmPayment(paymentIntent);
-      const status: string | null = typeof res?.status === "string" ? res.status : null;
-      if (status) setPaymentStatus(status);
-      if (status === "requires_action" || status === "pending" || status === "processing") {
-        const msg = res?.message || res?.error_message || "Требуется дополнительное подтверждение платежа";
-        setError(msg);
-        return;
-      }
-      if (status === "failed" || status === "canceled" || status === "cancelled" || status === "declined") {
-        const msg = res?.error_message || res?.message || "Оплата отклонена";
-        throw new Error(msg);
-      }
-      if (status === "succeeded") {
-        setIsPaid(true);
-      }
-    } catch (err: any) {
-      setError(String(err?.message || err));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function redirectToProvider(e: React.MouseEvent) {
-    e.preventDefault();
-    setError(null);
-    setPaymentStatus(null);
-    setProviderStatus(null);
-    setProviderMessage(null);
-    setLoading(true);
-    try {
-      const base = (process.env.NEXT_PUBLIC_SITE_URL || (typeof window !== 'undefined' ? window.location.origin : '') || '').replace(/\/$/, "");
-      const returnUrl = base ? `${base}/checkout` : '/checkout';
-      const res = await fetch('/api/payments/provider/create', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ amount: 1000, return_url: returnUrl }),
-      });
-      const text = await res.text();
-      let json: any = null;
-      if (text) {
-        try {
-          json = JSON.parse(text);
-        } catch {
-          json = null;
-        }
-      }
-      if (json?.token) setRedirectToken(json.token);
-      const status: string | null = typeof json?.status === 'string' ? json.status : (res.status === 202 ? 'requires_action' : null);
-      if (status) setProviderStatus(status);
-      if (!res.ok && res.status !== 202) {
-        const msg = json?.error_message || json?.message || text || 'Ошибка провайдера';
-        throw new Error(msg);
-      }
-      if (status === 'failed' || status === 'canceled' || status === 'cancelled' || status === 'declined') {
-        const msg = json?.error_message || json?.message || 'Оплата отклонена провайдером';
-        throw new Error(msg);
-      }
-      if (status === 'requires_action') {
-        if (json?.redirect_url) {
-          await router.push(json.redirect_url);
-          return;
-        }
-        setProviderMessage('Провайдер запросил дополнительное действие. Следуйте инструкциям в личном кабинете.');
-        return;
-      }
-      if (json?.redirect_url) {
-        await router.push(json.redirect_url);
-        return;
-      }
-      if (status === 'succeeded') {
-        setProviderMessage('Оплата подтверждена провайдером.');
-        setIsPaid(true);
-        if (json?.return_url) {
-          await router.push(String(json.return_url));
-        }
-        return;
-      }
-      if (status) {
-        setProviderMessage(`Получен статус провайдера: ${status}`);
-      } else {
-        setProviderMessage('Провайдер вернул неожиданный ответ без redirect_url.');
-      }
-    } catch (err: any) {
-      setError(String(err?.message || err));
-    } finally {
-      setLoading(false);
-    }
   }
 
   useEffect(() => {
@@ -846,14 +721,6 @@ function CheckoutForm({
     selectedAddressSuggestion,
     useAutocomplete,
   ]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const usp = new URLSearchParams(window.location.search);
-      const paid = usp.get('paid');
-      setIsPaid(paid === '1');
-    }
-  }, []);
 
   return (
     <>
@@ -1216,40 +1083,18 @@ function CheckoutForm({
           </div>
         )}
         <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-          {!saas && <>
-            <button type="button" onClick={createPayment} disabled={loading || !canAct || !termsReady}>
-              {paymentIntent ? "Платёж создан" : "Создать платёж"}
-            </button>
-            <button type="button" onClick={confirm} disabled={loading || !paymentIntent || !termsReady}>
-              Подтвердить оплату
-            </button>
-            <button type="button" onClick={redirectToProvider} disabled={loading || !canAct || !termsReady}>
-              Оплата через провайдера
-            </button>
-          </>}
-          {unconfirmed
+          {orderHref
+            ? <a href={orderHref}>Открыть заказ</a>
+            : unconfirmed
             ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
-            : <button type="submit" disabled={loading || checkingProviders || Boolean(result) || !canAct || !termsReady ||
+            : <button type="submit" disabled={loading || checkingProviders || !canAct || !termsReady ||
                 (carrier && !carrierReady) || (needsAddress && loggedIn && (showNewAddressForm || addressesLoading))}
               style={{ padding: "8px 12px" }}>
               {loading ? "Отправка..." : "Создать заказ"}
             </button>}
         </div>
       </form>
-      {!saas && isPaid && (<p style={{ marginTop: 8, color: '#2f855a' }}>Оплата подтверждена (paid=1)</p>)}
-      {paymentStatus && <p style={{ marginTop: 8, color: '#2563eb' }}>Статус платежа: {paymentStatus}</p>}
-      {providerStatus && <p style={{ marginTop: 4, color: providerStatus === 'succeeded' ? '#2f855a' : '#2563eb' }}>Статус провайдера: {providerStatus}</p>}
-      {providerMessage && <p style={{ marginTop: 4, color: '#555' }}>{providerMessage}</p>}
-      {paymentIntent && (
-        <p style={{ marginTop: 8, color: "#555" }}>PI: {paymentIntent}, secret: {clientSecret}</p>
-      )}
-      {redirectToken && (
-        <p style={{ marginTop: 4, color: "#6b7280" }}>Токен провайдера: {redirectToken}</p>
-      )}
       {visibleError && <p role="alert" style={{ color: "#b00" }}>Ошибка: {visibleError}</p>}
-      {result && (
-        <pre style={{ marginTop: 12, background: "#f7f7f7", padding: 12 }}>{JSON.stringify(result, null, 2)}</pre>
-      )}
       </div>
     </>
   );

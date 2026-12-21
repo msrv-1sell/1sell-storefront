@@ -13,9 +13,10 @@ import { orderHistoryLoginHref } from '../../lib/buyer-session'
 type Props = { orderId: string | null; testPayment?: boolean; canSignInForOrders?: boolean }
 
 export const getServerSideProps: GetServerSideProps<Props> = async ({ req, res, query }) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
   const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host)
   if (!store?.hostname) return { notFound: true }
-  res.setHeader('Cache-Control', 'private, no-store')
   const orderId = validOrderId(query.order_id) ? query.order_id : null
   const providers = orderId ? await storeCheckoutProviders(createStoreApi(store)) : null
   return { props: { orderId, testPayment: providers?.payment === 'yookassa-test', canSignInForOrders: legalMode() === 'required' } }

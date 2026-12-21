@@ -19,3 +19,9 @@ it("reports a rate-limited order without sending it again", async () => {
   await expect(createOrder(payload)).rejects.toMatchObject({ status: 429 });
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it("reports an unreadable order response without exposing its contents", async () => {
+  send.mockResolvedValue(new Response("synthetic-secret is not JSON", { status: 201 }));
+  await expect(createOrder(payload)).rejects.toThrow(/^Не удалось прочитать ответ о создании заказа$/);
+  expect(send).toHaveBeenCalledTimes(1);
+});

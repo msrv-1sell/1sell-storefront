@@ -361,7 +361,11 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(
     throw new ApiResponseError(res.status);
   }
   onResponse?.(res.headers);
-  return (await res.json()) as TResponse;
+  try {
+    return (await res.json()) as TResponse;
+  } catch {
+    throw new Error('Не удалось прочитать ответ о создании заказа');
+  }
 }
 
 export async function createOrder(payload: { items: Array<Record<string, unknown>> }, onAcceptedVersion?: (version: string) => void): Promise<Order> {
@@ -395,15 +399,6 @@ export async function listOrdersDelta(params: { updated_since?: string; status?:
   if (!arr.success) throw new Error("Invalid Order[] payload");
   return { orders: arr.data, nextUpdatedSince: nextUpdated };
 }
-
-export async function createPaymentIntent(amount: number): Promise<{ payment_intent: string; client_secret: string; amount: number; currency: string }>{
-  return await postJson("/payments/intent", { amount });
-}
-
-export async function confirmPayment(payment_intent: string): Promise<{ payment_intent: string; status: string }>{
-  return await postJson("/payments/confirm", { payment_intent });
-}
-
 
 async function fetchWithHandling(input: RequestInfo, init?: RequestInit, maxRetries = 3): Promise<Response> {
   let attempt = 0;

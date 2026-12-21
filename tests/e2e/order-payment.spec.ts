@@ -232,6 +232,17 @@ test('guest retries order creation and reconciles payment after returning from t
   })
   expect(foreign.status()).toBe(401)
 
+  const foreignTab = await page.context().newPage()
+  await foreignTab.goto('/checkout/return?order_id=another-order&paid=1')
+  await expect(foreignTab.getByText('Не удалось проверить оплату заказа')).toBeVisible()
+  await expect(foreignTab.getByText('Оплата подтверждена')).toHaveCount(0)
+  await expect(foreignTab.getByRole('button', { name: 'Перейти к оплате' })).toHaveCount(0)
+  await foreignTab.close()
+  await page.goto(`/checkout/return?order_id=${saved!.id}&paid=1`)
+  await expect(page.getByText('Ожидает оплаты', { exact: true })).toBeVisible()
+  await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
+  expect(guestPaymentPosts).toBe(0)
+
   await page.getByRole('button', { name: 'Перейти к оплате' }).click()
   await expect(page).toHaveURL(/\/checkout\/return\?src=checkout&order_id=web-/)
   await expect(page.getByText('Оплата подтверждена')).toBeVisible()

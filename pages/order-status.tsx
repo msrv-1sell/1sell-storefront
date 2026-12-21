@@ -12,18 +12,18 @@ const copy = {
     copied: 'Ссылка скопирована в буфер обмена', loading: 'Загрузка...',
     unavailable: 'Заказ недоступен.', failed: 'Не удалось загрузить заказ.',
     order: 'Заказ №', accepted: 'принят', seller: 'Продавец', status: 'Статус',
-    total: 'Сумма', terms: 'Принята версия условий',
+    total: 'Сумма', terms: 'Принята версия условий', paid: 'Оплата подтверждена',
   },
   en: {
     title: 'Order status', id: 'Order ID', check: 'Check', share: 'Copy link',
     copied: 'Link copied to clipboard', loading: 'Loading...',
     unavailable: 'Order unavailable.', failed: 'Could not load the order.',
     order: 'Order #', accepted: 'received', seller: 'Seller', status: 'Status',
-    total: 'Total', terms: 'Accepted terms version',
+    total: 'Total', terms: 'Accepted terms version', paid: 'Payment confirmed',
   },
 }
 
-type Order = { id: string; status?: string; total?: number; saleTermsVersion?: string }
+type Order = { id: string; status?: string; total?: number; saleTermsVersion?: string; paymentConfirmed: boolean }
 type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt>; error?: 'unavailable' | 'failed' }
 type Lookup = { id: string; allowLocalReceipt: boolean; revision: number }
 const TERMINAL_STATUSES = new Set(['paid', 'fulfilled', 'failed', 'cancelled', 'canceled', 'completed'])
@@ -44,6 +44,11 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
         return
       }
     }
+    if (!token) {
+      setResult({ error: 'unavailable' })
+      return
+    }
+    const buyerToken = token
 
     const controller = new AbortController()
     const { signal } = controller
@@ -53,8 +58,7 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
     async function load() {
       try {
         const path = `/api/orders/${encodeURIComponent(id)}`
-        const response = token ? await buyerFetch(path, token, { signal })
-          : await fetch(path, { cache: 'no-store', signal })
+        const response = await buyerFetch(path, buyerToken, { signal })
         if (signal.aborted) return
         if (!response.ok) {
           if (response.status < 500) polling = false
@@ -65,9 +69,12 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
         if (signal.aborted) return
         if ((data?.id ?? data?.order_id) !== id) throw new Error('Unexpected order ID')
         const saleTermsVersion = readAcceptedSaleTermsVersion(response.headers)
-        const receipt = token && saleTermsVersion && saleTermsVersion === saved?.version ? saved : undefined
-        setResult({ order: { ...data, id, saleTermsVersion }, receipt })
-        polling = typeof data.status !== 'string' || !TERMINAL_STATUSES.has(data.status.toLowerCase())
+        const receipt = saleTermsVersion && saleTermsVersion === saved?.version ? saved : undefined
+        const status = typeof data.status === 'string' && /^[a-z][a-z_]{0,31}$/.test(data.status)
+          ? data.status : undefined
+        const total = typeof data.total === 'number' && Number.isFinite(data.total) ? data.total : undefined
+        setResult({ order: { id, status, total, saleTermsVersion, paymentConfirmed: data.payment_status === 'succeeded' }, receipt })
+        polling = !status || !TERMINAL_STATUSES.has(status.toLowerCase())
       } catch {
         if (!signal.aborted) setResult({ error: 'failed' })
       } finally {
@@ -96,6 +103,7 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
         {!receipt && <div><strong>#{order.id}</strong></div>}
         <div>{labels.status}: {order.status || '—'}</div>
         <div>{labels.total}: {order.total ?? '—'}</div>
+        {order.paymentConfirmed && <p role="status">{labels.paid}</p>}
       </>}
       {!order && receipt?.total !== undefined && <p>{labels.total} {lang === 'ru'
         ? formatSaleAmount(receipt.total)

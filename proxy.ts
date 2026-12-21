@@ -25,13 +25,23 @@ export async function proxy(request: NextRequest) {
   const isApi = pathname === '/api' || pathname.startsWith('/api/')
   const path = pathname.replace(/\/$/, '')
   if (path === '/api/account/payment_methods' && !legacyPaymentMethodsAllowed()) return legalDenied()
-  if (isApi && mode === 'pilot') return NextResponse.next()
+  if (isApi && mode === 'pilot') {
+    if (/^\/api\/payments\/(?:intent|confirm|status|provider\/(?:create|confirm))$/.test(path)) {
+      return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    return NextResponse.next()
+  }
 
   const store = await resolveStoreWithCore(request.headers?.get('host'))
   if (!store) {
     return new NextResponse('Unknown storefront', {
       status: 404,
       headers: { 'Cache-Control': 'private, no-store' },
+    })
+  }
+  if (/^\/payments\/provider\/[^/]+$/.test(path)) {
+    return new NextResponse(null, {
+      status: 404, headers: { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' },
     })
   }
   if (isApi) {
