@@ -31,7 +31,7 @@ export function storePolicyProps(store: Store | null, terms?: SaleTermsState): S
 
 export function isExistingOrderApi(path: string, method: string) {
   if (method === 'GET') {
-    return ['/api/orders', '/api/account/orders'].includes(path) ||
+    return ['/api/orders', '/api/account/orders', '/api/orders/checkout/result'].includes(path) ||
       /^\/api\/orders\/[^/]+(?:\/checkout\/payment)?$/.test(path) ||
       /^\/api\/agent-checkout\/quotes\/[^/]+(?:\/purchase)?$/.test(path)
   }

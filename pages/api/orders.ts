@@ -26,6 +26,10 @@ export default withStore(async (req, res, store) => {
       const session = readGuestOrderSession(req, store, order.id);
       if (session) headers[guestOrderSessionHeader] = session;
     }
+    if (req.method === "POST" && legalMode() === "required" && store.hostname &&
+        !req.headers.authorization && !headers[guestOrderSessionHeader]) {
+      return res.status(403).json({ error: "order_guest_session_required" });
+    }
     if (policy?.required) {
       res.setHeader("Cache-Control", "no-store");
       const version = acceptance?.version;

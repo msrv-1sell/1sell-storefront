@@ -3,11 +3,12 @@ import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
 import OrderPayment, { isPaidOrRefunded } from '../../components/OrderPayment'
 import RefundSummary, { type RefundAmounts } from '../../components/RefundSummary'
-import { buyerFetch, buyerLoginHref, useBuyerToken } from '../../lib/buyer-session'
+import { buyerFetch, buyerLoginHref, orderHistoryLoginHref, useBuyerToken } from '../../lib/buyer-session'
 import { useCart } from '../../lib/cart_context'
 import { readAcceptedSaleTermsVersion } from '../../lib/sale-terms'
 import { validOrderId } from '../../lib/server/guest-order-session'
 import { resolveStoreWithCore } from '../../lib/server/store-domain'
+import { legalMode } from '../../lib/server/store-legal'
 
 type Order = {
   id: string
@@ -21,7 +22,7 @@ type Order = {
   saleTermsVersion?: string
 }
 
-type Props = { id: string; saas?: boolean }
+type Props = { id: string; saas?: boolean; orderHistoryOnly?: boolean }
 
 async function readOrder(response: Response, orderId: string): Promise<Order> {
   const data = await response.json()
@@ -183,11 +184,11 @@ function LoadOrder({ id, token, guestToken, login, saas }: {
   return <p>Загружаем заказ…</p>
 }
 
-export default function OrderDetailsPage({ id, saas = false }: Props) {
+export default function OrderDetailsPage({ id, saas = false, orderHistoryOnly = false }: Props) {
   const router = useRouter()
   const token = useBuyerToken()
   const guestToken = router.query.token
-  const login = buyerLoginHref(`/orders/${encodeURIComponent(id)}`)
+  const login = orderHistoryOnly ? orderHistoryLoginHref() : buyerLoginHref(`/orders/${encodeURIComponent(id)}`)
   if (!router.isReady) return <p>Загружаем заказ…</p>
   if (guestToken !== undefined) {
     if (typeof guestToken !== 'string' || !guestToken) return <p>Ссылка на заказ недействительна.</p>
@@ -198,11 +199,16 @@ export default function OrderDetailsPage({ id, saas = false }: Props) {
   return <LoadOrder key={JSON.stringify([id, token])} id={id} token={token} login={login} saas={saas} />
 }
 
-export const getServerSideProps: GetServerSideProps<Props> = async ({ params, req, res }) => {
+export const getServerSideProps: GetServerSideProps<Props> = async ({ params, query, req, res }) => {
   const id = params?.id
   if (typeof id !== 'string' || !id) return { notFound: true }
   const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host)
   if (!store) return { notFound: true }
   res.setHeader('Cache-Control', 'private, no-store')
-  return { props: { id, saas: Boolean(store.hostname) && validOrderId(id) } }
+  if (query.token !== undefined && legalMode() !== 'pilot') {
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    return { redirect: { destination: validOrderId(id) ? `/orders/${id}` : '/account', permanent: false } }
+  }
+  return { props: { id, saas: Boolean(store.hostname) && validOrderId(id),
+    orderHistoryOnly: legalMode() === 'required' && Boolean(store.hostname) } }
 }

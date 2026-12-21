@@ -1,4 +1,5 @@
 import { withStore } from '../../../lib/server/store-api'
+import { hasStorefrontCheckoutAdmission } from '../../../lib/server/sale-terms'
 
 export default withStore(async (req, res, store) => {
   if (req.method !== 'POST') {
@@ -34,6 +35,9 @@ export default withStore(async (req, res, store) => {
         return res.status(loginResponse.status).json(await loginResponse.json())
 
       case 'register':
+        if (!(await hasStorefrontCheckoutAdmission(store))) {
+          return res.status(403).json({ error: 'store_legal_unavailable' })
+        }
         if (!password) {
           return res.status(400).json({ error: 'Password is required' })
         }

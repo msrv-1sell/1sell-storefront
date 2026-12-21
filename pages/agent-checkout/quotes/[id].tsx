@@ -8,7 +8,7 @@ import type { GetServerSideProps } from 'next'
 import { useEffect, useState } from 'react'
 import Header from '../../../components/Header'
 import RefundSummary, { type RefundAmounts } from '../../../components/RefundSummary'
-import { buyerFetch, buyerLoginHref, useBuyerToken } from '../../../lib/buyer-session'
+import { buyerFetch, buyerLoginHref, orderHistoryLoginHref, useBuyerToken } from '../../../lib/buyer-session'
 
 type Quote = {
   tenant_id: string
@@ -52,7 +52,9 @@ function paymentHref(purchase?: Purchase) {
   }
 }
 
-function PurchaseStatus({ endpoint, token, login, acceptedVersion }: { endpoint: string; token: string; login: string; acceptedVersion?: string }) {
+function PurchaseStatus({ endpoint, token, login, acceptedVersion, checkoutAllowed }: {
+  endpoint: string; token: string; login: string; acceptedVersion?: string; checkoutAllowed: boolean
+}) {
   const [revision, setRevision] = useState(0)
   const [result, setResult] = useState<{ purchase?: Purchase; status?: number; acceptedVersion?: string }>()
 
@@ -80,7 +82,9 @@ function PurchaseStatus({ endpoint, token, login, acceptedVersion }: { endpoint:
   return (
     <section>
       {!result && <p role="status">Проверяем статус покупки…</p>}
-      {result?.status === 404 && <p role="status">Ожидаем, когда агент оформит заказ.</p>}
+      {result?.status === 404 && <p role="status">{checkoutAllowed
+        ? 'Ожидаем, когда агент оформит заказ.'
+        : 'Новые заказы по поручению сейчас недоступны.'}</p>}
       {result?.status === 401 && <p role="status"><a href={login}>Войдите</a>, чтобы проверить покупку.</p>}
       {result?.status && result.status !== 401 && result.status !== 404 &&
         <p role="status">Не удалось проверить статус покупки. Попробуйте ещё раз.</p>}
@@ -185,7 +189,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
       <>
         <p role="status">{error ? quoteError(error) : 'Загружаем расчёт…'}</p>
         {status === 401 && <a href={login}>Войти</a>}
-        {status === 410 && !quote && <PurchaseStatus endpoint={endpoint + '/purchase'} token={token} login={login} />}
+        {status === 410 && !quote && <PurchaseStatus endpoint={endpoint + '/purchase'} token={token} login={login} checkoutAllowed={checkoutAllowed} />}
       </>
     )
   }
@@ -220,8 +224,8 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
       {quote.status === 'confirmed' ? (
         <>
           {acceptedVersion && <p>Принята версия условий {acceptedVersion}</p>}
-          <p>Покупка подтверждена. Агент может продолжить оформление.</p>
-          <PurchaseStatus endpoint={endpoint + '/purchase'} token={token} login={login} acceptedVersion={acceptedVersion} />
+          <p>Покупка подтверждена.</p>
+          <PurchaseStatus endpoint={endpoint + '/purchase'} token={token} login={login} acceptedVersion={acceptedVersion} checkoutAllowed={checkoutAllowed} />
         </>
       ) : checkoutAllowed && !expired && status !== 409 && (
         <button type="button" onClick={confirm} disabled={busy || !canConfirm}>Подтвердить покупку на {amount(quote.total)}</button>
@@ -235,7 +239,8 @@ type QuoteProps = StorePolicyProps & { id: string; saleTerms?: SaleTermsState }
 export default function QuotePage({ id, saleTerms }: QuoteProps) {
   const token = useBuyerToken()
   const { legal, terms } = useStorePolicies()
-  const login = buyerLoginHref(`/agent-checkout/quotes/${encodeURIComponent(id)}`)
+  const login = legal?.checkoutAllowed === false ? orderHistoryLoginHref()
+    : buyerLoginHref(`/agent-checkout/quotes/${encodeURIComponent(id)}`)
   return (
     <>
       <Header />

@@ -9,11 +9,12 @@ import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms'
 interface LoginFormProps {
   onLogin: (session: Session) => void
   onClose?: () => void
+  orderHistoryOnly?: boolean
 }
 
 type LoginMethod = 'password' | 'otp' | 'google' | 'vk'
 
-const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
+const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnly = false }) => {
   const { privacy } = useStorePolicies()
   const [method, setMethod] = useState<LoginMethod>('otp')
   const [email, setEmail] = useState('')
@@ -28,7 +29,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
   const [resetCode, setResetCode] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const { show } = useToast()
-  const { config: authConfig, isLoading: configLoading } = useAuthConfig()
+  const { config: authConfig, isLoading: configLoading } = useAuthConfig(!orderHistoryOnly)
 
   const { otpEnabled, passwordEnabled } = useMemo(() => {
     const mode = authConfig?.auth_mode
@@ -86,10 +87,10 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
 
     setLoading(true)
     try {
-      const response = await fetch('/api/auth/otp/send', {
+      const response = await fetch(orderHistoryOnly ? '/api/auth/order-login' : '/api/auth/otp/send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email })
+        headers: { 'Content-Type': 'application/json', ...(orderHistoryOnly && { 'x-requested-with': 'storefront' }) },
+        body: JSON.stringify(orderHistoryOnly ? { action: 'send', email } : { email }),
       })
 
       const data = await response.json()
@@ -97,9 +98,11 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
       if (response.ok) {
         setOtpSent(true)
         setCountdown(60) // 60 секунд до повторной отправки
-        show({ type: 'success', text: 'OTP код отправлен на email' })
+        show({ type: 'success', text: orderHistoryOnly
+          ? 'Если для этого аккаунта доступен вход, код придёт на почту.'
+          : 'OTP код отправлен на email' })
       } else {
-        show({ type: 'error', text: data.error || 'Ошибка отправки OTP' })
+        show({ type: 'error', text: orderHistoryOnly ? 'Не удалось запросить код для входа' : data.error || 'Ошибка отправки OTP' })
       }
     } catch (error) {
       show({ type: 'error', text: 'Ошибка сети' })
@@ -116,7 +119,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
 
     setLoading(true)
     try {
-      const session = await loginWithOtp(email, otp)
+      const session = await loginWithOtp(email, otp, orderHistoryOnly)
       setSession(session)
       onLogin(session)
       show({ type: 'success', text: 'Вход выполнен успешно' })
@@ -380,12 +383,13 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
         textAlign: 'center',
         color: '#111827'
       }}>
-        Вход в аккаунт
+        {orderHistoryOnly ? 'Вход для просмотра заказов' : 'Вход в аккаунт'}
       </h2>
       {privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
+      {orderHistoryOnly && <p>Укажите почту аккаунта, с которого оформляли заказ в этом магазине.</p>}
 
       {/* Выбор метода входа */}
-      {!configLoading && (
+      {!orderHistoryOnly && !configLoading && (
         <div style={{ 
           display: 'flex', 
           gap: 4, 
@@ -449,6 +453,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
         <input
           type="email"
           value={email}
+          readOnly={orderHistoryOnly && otpSent}
           onChange={(e) => setEmail(e.target.value)}
           onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
           placeholder="example@email.com"
@@ -531,7 +536,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
       )}
 
       {/* OTP ввод */}
-      {method === 'otp' && (
+      {method === 'otp' && (!orderHistoryOnly || otpSent) && (
         <div style={{ marginBottom: 16 }}>
           <label style={{ 
             display: 'block', 
@@ -806,7 +811,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose }) => {
       </div>
 
       {/* OAuth кнопки */}
-      {!configLoading && authConfig && authConfig.oauth_providers && authConfig.oauth_providers.length > 0 && (
+      {!orderHistoryOnly && !configLoading && authConfig && authConfig.oauth_providers && authConfig.oauth_providers.length > 0 && (
         <div style={{ 
           borderTop: '1px solid #e5e7eb', 
           paddingTop: 16,

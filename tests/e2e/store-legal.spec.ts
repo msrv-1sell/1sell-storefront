@@ -23,6 +23,13 @@ const guestSession = 'a'.repeat(43)
 const existingCalls: string[] = []
 const sitemapCalls: [string, string, string | undefined][] = []
 let hasTerms = true
+let coreCheckoutAllowed = true
+let confirmedQuote = false
+let priorAgentPurchase = false
+let loseOrderResponse = false
+let committed: { id: string; guest: string } | undefined
+const resultReads: Array<{ key: string | undefined; payload: boolean }> = []
+
 let appearanceStatus = 200
 let appearanceData: unknown = { version: null, settings: null }
 let sitemapProductsStatus = 200
@@ -36,6 +43,16 @@ const core = createServer(async (req, res) => {
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
   const tenant = ['localhost', tlsHostname].includes(req.headers.host ?? '') ? 'shop-b' : 'shop-a'
   existingCalls.push(`${req.method} ${path}`)
+  if (path === '/internal/v1/storefront/checkout-admission') return json(200, {
+    allowed: tenant === 'shop-a' && coreCheckoutAllowed,
+  })
+  if (path === '/internal/v1/storefront/checkout-result' && req.method === 'GET') {
+    const key = String(req.headers['idempotency-key'] ?? '') || undefined
+    resultReads.push({ key, payload: Boolean(req.headers['content-length'] || req.headers['transfer-encoding']) })
+    if (!committed || key !== committed.id || req.headers['x-guest-order-session'] !== committed.guest ||
+        tenant !== 'shop-a') return json(404, {})
+    return json(200, { id: committed.id, status: 'new', guest_email: 'synthetic@example.test' })
+  }
   if (path === '/api/v1/meta/sale-terms') {
     if (!hasTerms || tenant === 'shop-b') return json(200, { tenant_id: tenant, version: null, document_url: null })
     const url = (suffix: string) => `https://docs.example.test/store-a/${suffix}`
@@ -48,6 +65,22 @@ const core = createServer(async (req, res) => {
         shipping: { delivery: null, pickup: 'Учебный самовывоз' },
       },
     })
+  }
+  if (req.method === 'POST' && ['/internal/v1/storefront/login-code', '/internal/v1/storefront/login'].includes(path)) {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const input = JSON.parse(raw)
+    if (path.endsWith('/login-code')) {
+      if (Object.keys(input).join() !== 'email') return json(422, {})
+      return json(202, { status: 'accepted' })
+    }
+    if (Object.keys(input).sort().join() !== 'email,otp_code' || input.email !== 'buyer@example.test' ||
+        input.otp_code !== '2222' || tenant !== 'shop-b') return json(401, {})
+    return json(200, { access_token: buyerToken, refresh_token: 'synthetic-refresh-token' })
+  }
+  if (path === '/api/v1/account/orders') {
+    if (req.headers.authorization !== `Bearer ${buyerToken}` || tenant !== 'shop-b') return json(401, {})
+    return json(200, [{ id: orderId, status: 'new', total: 250, currency: 'RUB' }])
   }
   if (path === '/api/v1/meta/auth-config') return json(200, { auth_mode: otpLoginFixture ? 'otp' : 'password', oauth_providers: [] })
   if (otpLoginFixture && req.method === 'POST' && path === '/api/v1/auth/signup') return json(200, { status: 'ok' })
@@ -94,7 +127,19 @@ const core = createServer(async (req, res) => {
     const payload = JSON.parse(body)
     if (!hasTerms || payload.sale_terms_acceptance?.version !== termsVersion) return json(409, {})
     if (path.endsWith('/confirm')) return json(200, { status: 'confirmed' })
+    if (loseOrderResponse) {
+      const guest = req.headers['x-guest-order-session']
+      if (typeof guest !== 'string') return json(403, {})
+      committed = { id: payload.id, guest }
+      res.destroy()
+      return
+    }
     return json(201, { id: payload.id, status: 'new', total: 250 })
+  }
+  if (committed && path === `/api/v1/orders/${committed.id}/checkout/payment`) {
+    if (tenant !== 'shop-a' || req.headers['x-guest-order-session'] !== committed.guest) return json(404, {})
+    return json(200, { order_id: committed.id, amount: '250.00', currency: 'RUB',
+      payment_status: 'not_started', reservation_state: 'held', next_action: null })
   }
   if (path === `/api/v1/orders/${orderId}/checkout/payment`) {
     if (req.headers['x-guest-order-session'] !== guestSession) return json(401, {})
@@ -106,8 +151,13 @@ const core = createServer(async (req, res) => {
     if (req.method === 'GET') res.setHeader('X-Sale-Terms-Version', encodeURIComponent('test-accepted-v1'))
     return json(200, { id: orderId, status: 'cancelled', items: [] })
   }
+  if (path === '/api/v1/agent-checkout/quotes/synthetic/purchase') {
+    if (req.headers.authorization !== `Bearer ${buyerToken}`) return json(401, {})
+    if (!priorAgentPurchase) return json(404, {})
+    return json(200, { order_id: orderId, payment_status: 'succeeded', next_action: null })
+  }
   if (path === '/api/v1/agent-checkout/quotes/synthetic') return json(200, {
-    tenant_id: tenant, status: 'pending', items: [], currency: 'RUB',
+    tenant_id: tenant, status: confirmedQuote ? 'confirmed' : 'pending', items: [], currency: 'RUB',
     subtotal: '250.00', discount: '0.00', delivery: '0.00', fees: '0.00', total: '250.00',
     expires_at: new Date(Date.now() + 300_000).toISOString(),
   })
@@ -166,6 +216,12 @@ test.afterAll(async () => {
 
 test.beforeEach(async ({ context }) => {
   hasTerms = true
+  coreCheckoutAllowed = true
+  confirmedQuote = false
+  priorAgentPurchase = false
+  loseOrderResponse = false
+  committed = undefined
+  resultReads.length = 0
   appearanceStatus = 200
   appearanceData = { version: null, settings: null }
   sitemapProductsStatus = 200
@@ -331,6 +387,111 @@ test('обычный и агентский checkout требуют действ�
   expect((await request.post(shopA + '/api/agent-checkout/quotes/synthetic/confirm', {
     headers, data: { sale_terms_acceptance },
   })).status()).toBe(200)
+})
+
+test('после закрытия магазина подтверждённый покупатель входит только для прежних заказов', async ({ page, request }) => {
+  const count = existingCalls.length
+  await page.goto(shopB + `/orders/${orderId}`)
+  await page.getByRole('link', { name: 'Войдите', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Вход для просмотра заказов' })).toBeVisible()
+  await expect(page).toHaveURL(/#tab=orders$/)
+  expect(page.url()).not.toContain(orderId)
+  await expect(page.getByText('Регистрация', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Забыли пароль?' })).toHaveCount(0)
+
+  const path = shopB + '/api/auth/order-login'
+  const headers = { 'x-requested-with': 'storefront' }
+  const credentials = { action: 'verify', email: 'unknown@example.test', otp_code: '2222' }
+  expect((await request.post(path, { data: credentials })).status()).toBe(403)
+  expect((await request.post(path, { headers, data: { ...credentials, order_id: orderId } })).status()).toBe(400)
+  const denied = await request.post(path, { headers, data: credentials })
+  expect(denied.status()).toBe(401)
+  expect(await denied.json()).toEqual({ error: 'order_login_rejected' })
+
+  await page.locator('input[type=email]').pressSequentially('buyer@example.test')
+  const sendCode = page.getByRole('button', { name: 'Отправить код' })
+  await expect(sendCode).toBeEnabled()
+  await sendCode.click()
+  await expect(page.getByText('Если для этого аккаунта доступен вход, код придёт на почту.')).toBeVisible()
+  await expect(page.getByText(/Повторная отправка через/)).toBeVisible()
+  await page.getByPlaceholder('0000').fill('2222')
+  await page.getByRole('button', { name: 'Подтвердить', exact: true }).click()
+  await expect(page.getByRole('link', { name: '#' + orderId })).toBeVisible()
+  const visited = existingCalls.slice(count)
+  expect(visited).toContain('POST /internal/v1/storefront/login-code')
+  expect(visited).toContain('POST /internal/v1/storefront/login')
+  expect(visited).toContain('GET /api/v1/account/orders')
+  expect(visited.some(call => call.startsWith('POST /api/v1/auth/'))).toBe(false)
+})
+
+test('отзыв допуска в Core убирает открытый checkout и закрывает POST до передачи данных', async ({ page, request }) => {
+  const waitForPolicy = () => page.waitForResponse(shopA + '/api/meta/sale-terms')
+  const initialPolicy = waitForPolicy()
+  await page.goto(shopA + '/checkout')
+  expect(await (await initialPolicy).json()).toMatchObject({ legal: { checkoutAllowed: true } })
+  await expect(page.locator('#checkout-email')).toBeVisible()
+  await page.locator('#checkout-email').fill('synthetic@example.test')
+  coreCheckoutAllowed = false
+  const restrictedPolicy = waitForPolicy()
+  await page.bringToFront()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  expect(await (await restrictedPolicy).json()).toMatchObject({ legal: { checkoutAllowed: false } })
+  await expect(page.locator('#checkout-email')).toHaveCount(0)
+  const count = existingCalls.length
+  for (const path of ['/api/orders', '/api/agent-checkout/quotes/synthetic/confirm',
+    '/api/auth/otp/send', '/api/auth/password']) {
+    const response = await request.post(shopA + path, {
+      data: { action: 'register', email: 'synthetic@example.test', password: 'synthetic-password' },
+    })
+    expect(response.status()).toBe(403)
+    expect(await response.text()).not.toContain('synthetic@example.test')
+  }
+  expect(existingCalls.slice(count).filter(call => call.startsWith('POST'))).toEqual([])
+
+  confirmedQuote = true
+  await page.evaluate(token => localStorage.setItem('sf_session_v1', JSON.stringify({ token, email: 'buyer@example.test' })), buyerToken)
+  await page.goto(shopA + '/agent-checkout/quotes/synthetic')
+  await expect(page.getByText('Покупка подтверждена.')).toBeVisible()
+  await expect(page.getByText('Новые заказы по поручению сейчас недоступны.')).toBeVisible()
+  await expect(page.getByText(/Агент может продолжить|Ожидаем, когда агент/)).toHaveCount(0)
+
+  priorAgentPurchase = true
+  await page.getByRole('button', { name: 'Обновить статус' }).click()
+  await expect(page.getByText('Оплата подтверждена', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Открыть заказ' })).toHaveAttribute('href', '/orders/' + orderId)
+  expect(existingCalls.slice(count).filter(call => call.startsWith('POST'))).toEqual([])
+})
+
+test('потерянный ответ заказа восстанавливается чтением с прежней гостевой сессией после отзыва Core', async ({ page, request }) => {
+  loseOrderResponse = true
+  await page.goto(shopA + '/checkout')
+  await page.locator('#checkout-name').fill('Учебный покупатель')
+  await page.locator('#checkout-email').fill('synthetic@example.test')
+  await page.getByRole('checkbox', { name: /Принимаю оферту/ }).check()
+  const count = existingCalls.length
+  await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Проверить отправленный заказ' })).toBeVisible()
+  expect(committed?.id).toBeTruthy()
+  coreCheckoutAllowed = false
+  await page.reload()
+  await expect(page.locator('#checkout-email')).toHaveCount(0)
+  const key = committed!.id
+  for (const origin of [shopA, shopB]) {
+    expect((await request.get(origin + '/api/orders/checkout/result', { headers: { 'idempotency-key': key } })).status()).toBe(404)
+  }
+  await page.getByRole('button', { name: 'Проверить заказ' }).click()
+  await expect(page).toHaveURL(shopA + `/checkout/return?order_id=${key}`)
+  await expect(page.getByText('Ожидает оплаты', { exact: true })).toBeVisible()
+  expect(resultReads).toEqual([{ key, payload: false }])
+  expect(existingCalls.slice(count).filter(call => call === 'POST /api/v1/orders')).toHaveLength(1)
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('storefront:pending-checkout'))).toBeNull()
+})
+
+test('старая гостевая ссылка не вызывает Core и удаляется из адреса в required', async ({ page }) => {
+  const count = existingCalls.length
+  await page.goto(shopA + `/guest-orders/${orderId}?token=synthetic-link`)
+  await expect(page).toHaveURL(shopA + `/orders/${orderId}`)
+  expect(existingCalls.slice(count).some(call => call.includes('/guest-orders/'))).toBe(false)
 })
 
 test('снятие политики закрывает прямую отправку и убирает уже открытые формы', async ({ page, request, context }) => {

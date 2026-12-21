@@ -42,6 +42,7 @@ type Props = {
   disabled?: boolean
   showSaleTermsVersion?: boolean
   saleTermsReceipt?: SaleTermsReceipt
+  signInHref?: string
 }
 
 export default function OrderPayment(props: Props) {
@@ -51,13 +52,14 @@ export default function OrderPayment(props: Props) {
 }
 
 function PaymentStatus({
-  orderId, notFoundFallback, disabled, showSaleTermsVersion, saleTermsReceipt, token,
+  orderId, notFoundFallback, disabled, showSaleTermsVersion, saleTermsReceipt, signInHref, token,
 }: Props & { token: string | null }) {
   const [payment, setPayment] = useState<Payment>()
   const [acceptance, setAcceptance] = useState<{ version?: string; legacyResponse: boolean }>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [notFound, setNotFound] = useState(false)
+  const [signInRequired, setSignInRequired] = useState(false)
   const activeRequest = useRef<AbortController | null>(null)
   const hasNotFoundFallback = notFoundFallback !== undefined
 
@@ -70,6 +72,7 @@ function PaymentStatus({
     setError('')
     setPayment(undefined)
     setNotFound(false)
+    setSignInRequired(false)
     if (method === 'GET') setAcceptance(undefined)
     try {
       const headers = new Headers({ 'x-requested-with': 'storefront' })
@@ -82,7 +85,10 @@ function PaymentStatus({
         setNotFound(true)
         return
       }
-      if (!response.ok) throw new Error()
+      if (!response.ok) {
+        if (response.status === 401) setSignInRequired(true)
+        throw new Error()
+      }
       const current: Payment = await response.json()
       if (signal.aborted) return
       if (current.order_id !== orderId) throw new Error()
@@ -138,6 +144,7 @@ function PaymentStatus({
         <RefundSummary summary={payment.refund_summary} />
       </>}
       {error && <p role="alert">{error}</p>}
+      {signInRequired && signInHref && <p><a href={signInHref}>Войти для просмотра заказов</a></p>}
       {canPay && <button disabled={busy || disabled} onClick={() => void request('POST')}>Перейти к оплате</button>}
       <button disabled={busy || disabled} onClick={() => void request('GET')}>Обновить статус оплаты</button>
     </section>

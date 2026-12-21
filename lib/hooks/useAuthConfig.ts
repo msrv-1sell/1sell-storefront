@@ -10,13 +10,13 @@ export interface AuthConfig {
 
 const fetcher = (url: string) => fetch(url).then(res => res.json())
 
-export function useAuthConfig(): {
+export function useAuthConfig(enabled = true): {
   config: AuthConfig | null
   isLoading: boolean
   error: any
 } {
   const { data, error, isLoading } = useSWR<AuthConfig>(
-    '/api/meta/auth-config',
+    enabled ? '/api/meta/auth-config' : null,
     fetcher,
     {
       revalidateOnFocus: false,

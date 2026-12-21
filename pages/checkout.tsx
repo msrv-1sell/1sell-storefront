@@ -20,6 +20,7 @@ import { useCart } from "../lib/cart_context";
 import { getSession, setSession } from "../lib/session";
 import { loginWithOtp } from "../lib/otp";
 import Header from "../components/Header";
+import CheckoutRecovery, { pendingCheckoutKey, savePendingCheckoutKey } from "../components/CheckoutRecovery";
 import { useAddressConfig } from "../lib/hooks/useAddressConfig";
 import { AddressAutocompleteInput, AddressSuggestion } from "../components/AddressAutocompleteInput";
 import { AddressForm } from "../components/AddressForm";
@@ -124,12 +125,37 @@ export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ re
 export default function CheckoutPage(props: CheckoutProps) {
   const { legal, terms, privacy } = useStorePolicies();
   const admission = legal ?? props.legal;
-  if (admission && !admission.checkoutAllowed) return <StoreUnavailable checkout={admission.collectionAllowed} />;
+  const protectedCheckout = Boolean(admission && props.saas);
+  const [attempt, setAttempt] = useState<{ key: string; uncertain: boolean }>();
+  const [deniedAtSubmit, setDeniedAtSubmit] = useState(false);
+  useEffect(() => {
+    if (!protectedCheckout) return;
+    const key = pendingCheckoutKey();
+    if (key) setAttempt(previous => previous ?? { key, uncertain: true });
+  }, [protectedCheckout]);
+
+  function updateAttempt(key?: string, uncertain = false) {
+    savePendingCheckoutKey(key);
+    setAttempt(key ? { key, uncertain } : undefined);
+  }
+
+  const unavailable = (admission?.checkoutAllowed === false || deniedAtSubmit);
+  if (protectedCheckout && attempt && (attempt.uncertain || unavailable)) {
+    return <><Header /><CheckoutRecovery orderKey={attempt.key} onRecovered={() => updateAttempt()} /></>;
+  }
+  if (unavailable) return <StoreUnavailable checkout={admission?.collectionAllowed} />;
   return <CheckoutForm {...props} saleTerms={legal ? terms : props.saleTerms}
-    privacyNotice={legal ? privacy : props.privacyNotice} />;
+    privacyNotice={legal ? privacy : props.privacyNotice}
+    onAttempt={protectedCheckout ? updateAttempt : undefined}
+    onAdmissionDenied={protectedCheckout ? () => setDeniedAtSubmit(true) : undefined} />;
 }
 
-function CheckoutForm({ saleTerms, privacyNotice, saas, providers = emptyCheckoutProviders }: CheckoutProps) {
+function CheckoutForm({
+  saleTerms, privacyNotice, saas, providers = emptyCheckoutProviders, onAttempt, onAdmissionDenied,
+}: CheckoutProps & {
+  onAttempt?: (key?: string, uncertain?: boolean) => void;
+  onAdmissionDenied?: () => void;
+}) {
   const [acceptedTerms, setAcceptedTerms] = useState<string>();
   const [manualAddress, setManualAddress] = useState(false);
   const [deliveryChoice, setDeliveryChoice] = useState<Fulfillment>();
@@ -372,6 +398,7 @@ function CheckoutForm({ saleTerms, privacyNotice, saas, providers = emptyCheckou
   async function completeOrder({ payload, seller, buyerToken }: CheckoutSubmission) {
     let acceptedVersion: string | undefined;
     const order = await createOrder(payload, version => { acceptedVersion = version; });
+    onAttempt?.();
     orderAttempt.current = null;
     setUnconfirmed(undefined);
     setResult(order);
@@ -616,6 +643,10 @@ function CheckoutForm({ saleTerms, privacyNotice, saas, providers = emptyCheckou
           method: 'POST',
           headers: { 'x-requested-with': 'storefront' },
         });
+        if (response.status === 403 && onAdmissionDenied) {
+          onAdmissionDenied();
+          return;
+        }
         if (!response.ok) throw new Error('Не удалось подготовить гостевую сессию заказа');
       }
       if (carrier && quote && Date.parse(quote.expires_at) <= Date.now()) {
@@ -624,7 +655,23 @@ function CheckoutForm({ saleTerms, privacyNotice, saas, providers = emptyCheckou
       }
       const attempt = { payload: orderPayload, seller: terms?.seller.name, buyerToken };
       if (carrier) sentCarrierOrder = attempt;
-      await completeOrder(attempt);
+      onAttempt?.(orderPayload.id);
+      try {
+        await completeOrder(attempt);
+      } catch (error) {
+        if (onAttempt) {
+          if (!(error instanceof ApiResponseError) || error.status >= 500 || error.status === 408) {
+            onAttempt(orderPayload.id, true);
+            return;
+          }
+          onAttempt();
+          if (error.status === 403) {
+            onAdmissionDenied?.();
+            return;
+          }
+        }
+        throw error;
+      }
       orderCreated = true;
     } catch (error) {
       await handleSubmissionFailure(error, sentCarrierOrder);

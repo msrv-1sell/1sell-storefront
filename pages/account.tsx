@@ -1,7 +1,7 @@
 import type { GetServerSideProps } from "next";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getSession, setSession, sessionEventName, Session } from "../lib/session";
-import { buyerFetch, localReturnPath } from "../lib/buyer-session";
+import { buyerFetch, localReturnPath, orderHistoryLoginHref } from "../lib/buyer-session";
 import AgentGrant from "../components/AgentGrant";
 import { useToast } from "../lib/toast";
 import useSWR from 'swr'
@@ -11,8 +11,10 @@ import { PrivacyPolicyLink, StoreUnavailable, useStorePolicies } from "../compon
 import { AddressForm as SharedAddressForm } from "../components/AddressForm";
 import { useAddressConfig } from "../lib/hooks/useAddressConfig";
 import type { StorePolicyProps } from "../lib/sale-terms";
-import { legacyPaymentMethodsAllowed, storePolicyProps } from "../lib/server/store-legal";
+import { legalMode, legacyPaymentMethodsAllowed, storePolicyProps } from "../lib/server/store-legal";
 import { resolveStoreWithCore } from "../lib/server/store-domain";
+import { createStoreApi } from "../lib/server/store-api";
+import { storeSaleTerms } from "../lib/server/sale-terms";
 import {
   formValueToUserAddressPayload,
   normalizeUserAddress,
@@ -70,21 +72,31 @@ function AddressForm({ initial = null, submitLabel, onSubmit, onCancel, busy = f
   );
 }
 
-type AccountProps = StorePolicyProps & { legacyPaymentMethods?: boolean };
+type AccountProps = StorePolicyProps & {
+  legacyPaymentMethods?: boolean;
+  orderLoginEnabled?: boolean;
+  initialOrderLogin?: boolean;
+};
 
-export const getServerSideProps: GetServerSideProps<AccountProps> = async ({ req, res }) => {
+export const getServerSideProps: GetServerSideProps<AccountProps> = async ({ req, res, query }) => {
   res.setHeader("Cache-Control", "private, no-store");
   const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host);
   if (!store) return { notFound: true };
-  return { props: { ...storePolicyProps(store), legacyPaymentMethods: legacyPaymentMethodsAllowed() } };
+  const orderLoginEnabled = legalMode() === 'required' && Boolean(store.hostname);
+  const terms = orderLoginEnabled ? await storeSaleTerms(createStoreApi(store)) : undefined;
+  return { props: { ...storePolicyProps(store, terms), legacyPaymentMethods: legacyPaymentMethodsAllowed(),
+    orderLoginEnabled, initialOrderLogin: query['order-login'] === '1' } };
 };
 
-export default function AccountPage({ legacyPaymentMethods = true }: AccountProps) {
+export default function AccountPage({
+  legacyPaymentMethods = true, orderLoginEnabled = false, initialOrderLogin = false,
+}: AccountProps) {
   const { legal, privacy, pending } = useStorePolicies();
   const mayCollect = !pending && legal?.collectionAllowed !== false;
   const mayManageLegacyPaymentMethods = mayCollect && !legal && legacyPaymentMethods;
   const [session, setSess] = useState<Session>(null);
   const [reauth, setReauth] = useState(false);
+  const [orderLogin, setOrderLogin] = useState(initialOrderLogin);
   const [addresses, setAddresses] = useState<UserAddress[]>([]);
   const [methods, setMethods] = useState<AccountPaymentMethod[]>([]);
   const [pmLast4, setPmLast4] = useState("");
@@ -97,7 +109,7 @@ export default function AccountPage({ legacyPaymentMethods = true }: AccountProp
   const [tracking, setTracking] = useState(false);
   const editingAddress = useMemo(() => addresses.find((a) => a.id === editingAddressId) || null, [addresses, editingAddressId]);
   const { data: orders, error: ordersError, isLoading: ordersLoading, mutate: reloadOrders } = useSWR(
-    session?.token && (!reauth || !mayCollect) ? ['/api/account/orders?limit=50', session.token] as const : null,
+    session?.token && (!reauth || !mayCollect && !orderLoginEnabled) ? ['/api/account/orders?limit=50', session.token] as const : null,
     async ([path, token]): Promise<Array<{ id: string; status: string; total: number | null; currency: string | null }>> => {
       const response = await buyerFetch(path, token);
       if (!response.ok) {
@@ -284,6 +296,7 @@ export default function AccountPage({ legacyPaymentMethods = true }: AccountProp
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setReauth(params.get('reauth') === '1' && !!localReturnPath(params.get('redirect')));
+    setOrderLogin(params.get('order-login') === '1');
     const update = () => setSess(getSession());
     update();
     window.addEventListener(sessionEventName, update);
@@ -367,11 +380,22 @@ export default function AccountPage({ legacyPaymentMethods = true }: AccountProp
     setSess(newSession);
     const path = localReturnPath(new URLSearchParams(window.location.search).get('redirect'));
     if (newSession?.token && path) window.location.replace(path);
-    else setReauth(false);
+    else {
+      setReauth(false);
+      setOrderLogin(false);
+    }
   };
 
-  if (!session || reauth && mayCollect) {
-    if (!mayCollect) return <StoreUnavailable />;
+  if (!session || reauth && (mayCollect || orderLoginEnabled)) {
+    const orderHistoryOnly = orderLoginEnabled && (
+      orderLogin || (mayCollect ? legal?.checkoutAllowed === false : reauth)
+    );
+    if (!mayCollect && !orderHistoryOnly) return <>
+      <StoreUnavailable />
+      {!pending && orderLoginEnabled && <p className="sf-container">
+        <a href={orderHistoryLoginHref()}>Войти для просмотра заказов</a>
+      </p>}
+    </>;
     return (
       <>
         <Header />
@@ -385,7 +409,7 @@ export default function AccountPage({ legacyPaymentMethods = true }: AccountProp
           alignItems: 'center',
           minHeight: '60vh'
         }}>
-          <LoginForm onLogin={handleLogin} />
+          <LoginForm key={String(orderHistoryOnly)} onLogin={handleLogin} orderHistoryOnly={orderHistoryOnly} />
         </div>
       </>
     );
@@ -416,7 +440,8 @@ export default function AccountPage({ legacyPaymentMethods = true }: AccountProp
             <button onClick={() => setTracking(!tracking)}>{tracking ? "Остановить трекинг" : "Включить трекинг"}</button>
           </div>
           {ordersLoading && <p>Загружаем заказы…</p>}
-          {ordersError && <p role="status">{ordersError.message}</p>}
+          {ordersError && <p role="status">{ordersError.message}{orderLoginEnabled && <> <a
+            href={orderHistoryLoginHref()}>Войти для просмотра заказов</a></>}</p>}
           {orders?.length === 0 && !ordersError && <p>У вас пока нет заказов.</p>}
           <ul style={{ listStyle: "none", padding: 0, marginTop: 12 }}>
             {!ordersError && orders?.map((o) => (

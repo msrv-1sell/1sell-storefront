@@ -38,8 +38,10 @@ export async function proxy(request: NextRequest) {
     const unavailable = ['/api/assistant', '/api/metrics/webvitals']
     const publicLegalState = path === '/api/meta/sale-terms' && request.method === 'GET'
     const existingOrder = Boolean(store.hostname) && isExistingOrderApi(path, request.method)
+    const orderLogin = mode === 'required' && Boolean(store.hostname) &&
+      path === '/api/auth/order-login' && request.method === 'POST'
     if (unavailable.includes(path) || path.startsWith('/api/payments/') ||
-        (!publicLegalState && !existingOrder && !canCollectStoreData(store))) {
+        (!publicLegalState && !existingOrder && !orderLogin && !canCollectStoreData(store))) {
       return legalDenied()
     }
     if (request.method !== 'GET' && /^\/api\/catalog\/products\/[^/]+\/reviews$/.test(path)) {

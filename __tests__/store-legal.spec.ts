@@ -63,6 +63,7 @@ test.each(['/api/assistant', '/api/metrics/webvitals', '/api/account/payment_met
 
 test.each([
   ['/api/orders/synthetic', 'GET'], ['/api/account/orders', 'GET'], ['/api/orders/synthetic/cancel', 'POST'],
+  ['/api/orders/checkout/result', 'GET'],
   ['/api/orders/synthetic/checkout/payment', 'GET'], ['/api/orders/synthetic/checkout/payment', 'POST'],
   ['/api/agent-checkout/quotes/synthetic/purchase', 'GET'], ['/api/agent-checkout/grants/synthetic/revoke', 'POST'],
 ])('оставляет %s %s на прежней авторизации', async (path, method) => {
@@ -132,7 +133,8 @@ test('снятая политика блокирует даже следующи
 })
 
 test.each(['RU-2026-12-15.1', 'ru-2026-12-15.2'])('исключает черновик %s в required и pilot', async version => {
-  const fetchCore = jest.fn(async () => Response.json({ ...terms, version }))
+  const fetchCore = jest.fn(async (url: string) => Response.json(url.endsWith('/checkout-admission')
+    ? { allowed: true } : { ...terms, version }))
   const store: StoreApi = { ...a, coreBase: () => 'https://core.example.test/api/v1/', fetchCore }
   for (const mode of ['required', 'pilot']) {
     process.env.SAAS_LEGAL_MODE = mode
@@ -144,23 +146,38 @@ test.each(['RU-2026-12-15.1', 'ru-2026-12-15.2'])('исключает черно
 })
 
 test('проверяет все четыре адреса, реквизиты и редакцию у допущенного магазина', async () => {
-  const fetchCore = jest.fn()
+  let current: unknown = terms
+  const fetchCore = jest.fn(async (url: string) => Response.json(url.endsWith('/checkout-admission')
+    ? { allowed: true } : current))
   const store: StoreApi = { ...a, coreBase: () => 'https://core.example.test/api/v1/', fetchCore }
-  fetchCore.mockResolvedValueOnce(Response.json(terms))
   const approved = await storeSaleTerms(store)
   expect(approved.terms?.version).toBe('offer-a')
   expect(storePolicyProps(a, approved).legal).toEqual({ collectionAllowed: true, checkoutAllowed: true })
 
-  fetchCore.mockResolvedValueOnce(Response.json({ ...terms, version: null, document_url: null, sale_settings: null }))
-  expect(await storeSaleTerms(store)).toEqual({ terms: null, required: true })
-
   for (const invalid of [
+    { ...terms, version: null, document_url: null, sale_settings: null },
     { ...terms, tenant_id: b.tenantId }, { ...terms, version: ' ' },
     { ...terms, sale_settings: { ...terms.sale_settings, seller: { ...terms.sale_settings.seller, inn: 'invalid' } } },
     { ...terms, sale_settings: { ...terms.sale_settings, seller: { ...terms.sale_settings.seller, email: 'not-an-email' } } },
     { ...terms, sale_settings: { ...terms.sale_settings, documents: { ...terms.sale_settings.documents, returns: 'https://user:pass@docs.example.test' } } },
   ]) {
-    fetchCore.mockResolvedValueOnce(Response.json(invalid))
+    current = invalid
     expect(await storeSaleTerms(store)).toEqual({ terms: null, required: true })
   }
+})
+
+test.each([
+  () => Response.json({ allowed: false }),
+  () => Response.json({ allowed: 'true' }),
+  () => new Response(null, { status: 404 }),
+  () => new Response(null, { status: 503 }),
+  () => new Response('invalid json'),
+])('без подтверждения Core не читает условия продажи', async makeResponse => {
+  const fetchCore = jest.fn(async () => makeResponse())
+  const store: StoreApi = { ...a, coreBase: () => 'https://core.example.test/api/v1/', fetchCore }
+
+  expect(await storeSaleTerms(store)).toEqual({ terms: null, required: true })
+  expect(fetchCore).toHaveBeenCalledTimes(1)
+  expect(fetchCore).toHaveBeenCalledWith('https://core.example.test/internal/v1/storefront/checkout-admission',
+    expect.objectContaining({ cache: 'no-store', redirect: 'error' }))
 })

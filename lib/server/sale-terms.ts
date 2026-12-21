@@ -60,6 +60,20 @@ const coreTerms = z.object({
   }).nullish(),
 })
 
+export async function hasStorefrontCheckoutAdmission(store: StoreApi, signal = AbortSignal.timeout(5_000)) {
+  if (legalMode() === 'pilot') return true
+  if (!store.hostname || !canCollectStoreData(store)) return false
+  try {
+    const base = store.coreBase('http://localhost:8080/api/v1/')
+    const admission = await store.fetchCore(new URL('/internal/v1/storefront/checkout-admission', base).toString(), {
+      headers: { accept: 'application/json' }, cache: 'no-store', redirect: 'error', signal,
+    })
+    return admission.status === 200 && (await admission.json())?.allowed === true
+  } catch {
+    return false
+  }
+}
+
 export async function storeSaleTerms(store: StoreApi | null): Promise<SaleTermsState> {
   if (!store || !canCollectStoreData(store)) return unavailable
   const { tenantId, hostname } = store
@@ -69,12 +83,13 @@ export async function storeSaleTerms(store: StoreApi | null): Promise<SaleTermsS
   const approved = approvedTerms(tenantId)
   try {
     const base = store.coreBase('http://localhost:8080/api/v1/')
+    const signal = legalRequired ? AbortSignal.timeout(5_000) : undefined
+    if (legalRequired && !(await hasStorefrontCheckoutAdmission(store, signal))) return unavailable
     const url = new URL('meta/sale-terms', base.endsWith('/') ? base : base + '/')
     const headers: Record<string, string> = { accept: 'application/json' }
     if (!hostname) headers['x-tenant-id'] = tenantId
     const response = await store.fetchCore(url.toString(), {
-      headers, cache: 'no-store', redirect: 'error',
-      ...(legalRequired && { signal: AbortSignal.timeout(5000) }),
+      headers, cache: 'no-store', redirect: 'error', signal,
     })
     if (!response.ok) return unavailable
     const current = coreTerms.parse(await response.json())

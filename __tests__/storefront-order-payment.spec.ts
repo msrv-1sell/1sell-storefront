@@ -5,6 +5,7 @@ import orderDetail from '../pages/api/orders/[id]'
 import accountOrders from '../pages/api/account/orders'
 import payment from '../pages/api/orders/[id]/checkout/payment'
 import prepare from '../pages/api/orders/[id]/checkout/session'
+import result from '../pages/api/orders/checkout/result'
 
 jest.mock('cross-fetch', () => jest.fn())
 
@@ -173,4 +174,46 @@ test('checkout payment forwards acceptance on a successful guest GET and drops i
     expect(res.getHeader('Set-Cookie')).toBeUndefined()
     expect(res.getHeader('X-Internal-Trace')).toBeUndefined()
   }
+})
+
+test('retrieves a committed order with the original session and forwards only the safe result', async () => {
+  const provision = createMocks({ method: 'POST', query: { id }, headers })
+  await prepare(provision.req, provision.res)
+  const [name, session] = String(provision.res.getHeader('Set-Cookie')).split(';')[0].split('=')
+  process.env.SAAS_LEGAL_MODE = 'required'
+  delete process.env.STORE_PRIVACY_NOTICES
+  upstream.mockResolvedValueOnce(Response.json({
+    id, guest_email: 'synthetic@example.test', guest_phone: 'synthetic-phone',
+  }))
+
+  const original = createMocks({ method: 'GET', headers: { ...headers, 'idempotency-key': id } })
+  original.req.cookies = { [name]: session }
+  await result(original.req, original.res)
+  expect(original.res.statusCode).toBe(200)
+  expect(original.res._getJSONData()).toEqual({ id })
+  expect(original.res.getHeader('Cache-Control')).toBe('private, no-store')
+  const [url, init] = upstream.mock.calls[0]!
+  expect(url).toBe('https://core.example.test/internal/v1/storefront/checkout-result')
+  expect(init?.body).toBeUndefined()
+  expect(new Headers(init?.headers).get('idempotency-key')).toBe(id)
+  expect(new Headers(init?.headers).get(sessionHeader)).toBe(session)
+
+  for (const [hostname, orderId] of [[otherHost, id], [host, 'another-order'], [host, id]]) {
+    const other = createMocks({ method: 'GET', headers: {
+      host: hostname, 'idempotency-key': orderId, [sessionHeader]: session,
+    } })
+    if (hostname !== host || orderId !== id) other.req.cookies = { [name]: session }
+    await result(other.req, other.res)
+    expect(other.res.statusCode).toBe(404)
+    expect(other.res._getJSONData()).toEqual({ error: 'order_result_not_found' })
+  }
+  expect(upstream).toHaveBeenCalledTimes(1)
+
+  upstream.mockResolvedValueOnce(Response.json({ reason: 'sensitive-fixture' }, { status: 401 }))
+  const otherBuyer = createMocks({ method: 'GET', headers: { host, 'idempotency-key': id, authorization: 'Bearer fixture' } })
+  await result(otherBuyer.req, otherBuyer.res)
+  expect(otherBuyer.res.statusCode).toBe(404)
+  expect(otherBuyer.res._getJSONData()).toEqual({ error: 'order_result_not_found' })
+  const [, buyerInit] = upstream.mock.calls[1]!
+  expect(new Headers(buyerInit?.headers).get('authorization')).toBe('Bearer fixture')
 })

@@ -1,8 +1,13 @@
 import { withStore } from '../../../../lib/server/store-api'
+import { hasStorefrontCheckoutAdmission } from '../../../../lib/server/sale-terms'
 
 export default withStore(async (req, res, store) => {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' })
+  }
+
+  if (!(await hasStorefrontCheckoutAdmission(store))) {
+    return res.status(403).json({ error: 'store_legal_unavailable' })
   }
 
   const { email } = req.body

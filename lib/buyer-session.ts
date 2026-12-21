@@ -30,6 +30,10 @@ export function buyerLoginHref(path: string) {
   return '/account?' + new URLSearchParams({ redirect: path, reauth: '1' })
 }
 
+export function orderHistoryLoginHref(redirect: '/account' | '/checkout' = '/account') {
+  return '/account?' + new URLSearchParams({ 'order-login': '1', reauth: '1', redirect })
+}
+
 export function buyerFetch(path: string, token: string, init?: RequestInit) {
   const headers = new Headers(init?.headers)
   headers.set('authorization', `Bearer ${token}`)
