@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test'
 
 export default defineConfig({
   testDir: './tests/e2e',
-  testMatch: ['checkout-providers.spec.ts', 'storefront-layout.spec.ts'],
+  testMatch: ['checkout-providers.spec.ts', 'storefront-layout.spec.ts', 'storefront-appearance-refresh.spec.ts'],
   workers: 1,
   use: {
     ...devices['Desktop Chrome'],

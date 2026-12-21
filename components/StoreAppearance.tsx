@@ -1,6 +1,7 @@
 import Link from 'next/link';
+import Router from 'next/router';
 import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { publicAppearanceSchema, standardAppearance, type StoreAppearance } from '../lib/store-appearance';
+import { publicAppearanceSchema, standardAppearance, type PublicAppearance, type StoreAppearance } from '../lib/store-appearance';
 import { useI18n } from '../lib/i18n';
 
 const targets = { home: '/', catalog: '/#catalog', account: '/account' } as const;
@@ -8,24 +9,98 @@ const AppearanceContext = createContext(standardAppearance);
 export const useStoreAppearance = () => useContext(AppearanceContext).settings;
 export const useStorefrontLayout = () => useContext(AppearanceContext).layout;
 
+const CHECK_INTERVAL_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 5_000;
+
+function hasPaidLayout(appearance: PublicAppearance) {
+  // Studio Pro is the only supported commercial layout in the current catalog.
+  return appearance.layout === 'editorial' && appearance.settings?.storefront_id === 'studio-pro';
+}
+
 export function AppearanceProvider({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
-  const [appearance, setAppearance] = useState(standardAppearance);
+  const [loadedAppearance, setAppearance] = useState(standardAppearance);
+  const appearance = enabled ? loadedAppearance : standardAppearance;
   const { settings } = appearance;
   useEffect(() => {
     if (!enabled) {
       setAppearance(standardAppearance);
       return;
     }
-    const controller = new AbortController();
-    fetch('/api/appearance', { signal: controller.signal, cache: 'no-store' })
-      .then(response => response.ok ? response.json() : null)
-      .then(result => {
-        if (controller.signal.aborted) return;
-        const parsed = publicAppearanceSchema.safeParse(result);
-        if (parsed.success) setAppearance(parsed.data);
-      })
-      .catch(() => {});
-    return () => controller.abort();
+
+    let current = standardAppearance;
+    let pending: { controller: AbortController; timeout: number } | undefined;
+    let nextCheck: number | undefined;
+
+    function stopCheck() {
+      window.clearTimeout(nextCheck);
+      nextCheck = undefined;
+      if (pending) {
+        window.clearTimeout(pending.timeout);
+        pending.controller.abort();
+        pending = undefined;
+      }
+    }
+
+    function refresh() {
+      stopCheck();
+      const controller = new AbortController();
+
+      function finish(result?: PublicAppearance) {
+        if (pending?.controller !== controller) return;
+        stopCheck();
+        // Keep the merchant's verified settings when the layout cannot be revalidated.
+        current = result ?? { ...current, layout: 'standard' };
+        setAppearance(current);
+        if (hasPaidLayout(current) && document.visibilityState === 'visible') {
+          nextCheck = window.setTimeout(checkVisible, CHECK_INTERVAL_MS);
+        }
+      }
+
+      pending = { controller, timeout: window.setTimeout(() => finish(), REQUEST_TIMEOUT_MS) };
+      fetch('/api/appearance', { signal: controller.signal, cache: 'no-store', redirect: 'error' })
+        .then(response => response.ok ? response.json() : null)
+        .then(result => {
+          const parsed = publicAppearanceSchema.safeParse(result);
+          finish(parsed.success ? parsed.data : undefined);
+        })
+        .catch(() => finish());
+    }
+
+    function checkVisible() {
+      if (!hasPaidLayout(current)) return;
+      if (document.visibilityState !== 'visible') stopCheck();
+      else if (!pending) refresh();
+    }
+
+    function startNavigation() {
+      if (hasPaidLayout(current)) stopCheck();
+    }
+
+    function completeNavigation() {
+      if (hasPaidLayout(current) && document.visibilityState === 'visible') refresh();
+    }
+
+    function restorePage(event: PageTransitionEvent) {
+      if (event.persisted) checkVisible();
+    }
+
+    Router.events.on('routeChangeStart', startNavigation);
+    Router.events.on('routeChangeComplete', completeNavigation);
+    Router.events.on('routeChangeError', checkVisible);
+    window.addEventListener('focus', checkVisible);
+    window.addEventListener('pageshow', restorePage);
+    document.addEventListener('visibilitychange', checkVisible);
+    refresh();
+
+    return () => {
+      stopCheck();
+      Router.events.off('routeChangeStart', startNavigation);
+      Router.events.off('routeChangeComplete', completeNavigation);
+      Router.events.off('routeChangeError', checkVisible);
+      window.removeEventListener('focus', checkVisible);
+      window.removeEventListener('pageshow', restorePage);
+      document.removeEventListener('visibilitychange', checkVisible);
+    };
   }, [enabled]);
 
   const style = settings ? {
