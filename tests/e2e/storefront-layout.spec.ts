@@ -221,15 +221,26 @@ for (const width of [390, 1440]) {
     await expect.poll(() => items).toMatchObject([{ offer_id: 'blue-offer', qty: 1 }])
 
     await page.goto('/cart')
+    await expect(page.locator('html')).toHaveAttribute('lang', width === 1440 ? 'en' : 'ru')
     await expect(page.getByText('Цвет Синий')).toBeVisible()
     await assertWidth(page, width)
     await page.goto('/checkout')
+    await expect(page.locator('html')).toHaveAttribute('lang', width === 1440 ? 'en' : 'ru')
     await page.getByLabel('Имя', { exact: true }).fill('Синтетический покупатель')
     await page.getByLabel('Email', { exact: true }).fill('buyer@example.test')
     await page.getByRole('radio', { name: 'Самовывоз' }).check()
     await page.getByRole('checkbox', { name: /Принимаю оферту/ }).check()
+    const paymentCheck = page.waitForResponse(response => response.request().method() === 'GET' &&
+      new URL(response.url()).pathname.endsWith('/checkout/payment'))
     await page.getByRole('button', { name: 'Создать заказ' }).click()
-    await expect(page.getByText('К оплате 1250.50 RUB')).toBeVisible()
+    const payment = await paymentCheck
+    expect(payment.status()).toBe(200)
+    expect(await payment.json()).toMatchObject({ payment_status: 'not_started', reservation_state: 'held' })
+    const language = width === 1440 ? 'en' : 'ru'
+    await expect(page.locator('html')).toHaveAttribute('lang', language)
+    const amountDue = language === 'en' ? 'Amount due 1250.50 RUB' : 'К оплате 1250.50 RUB'
+    await expect(page.getByText(amountDue, { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: language === 'en' ? 'Proceed to payment' : 'Перейти к оплате' })).toBeEnabled()
     expect(orders).toHaveLength(1)
     expect(orders[0]).toMatchObject({ fulfillment_method: 'pickup', items: [{ offer_id: 'blue-offer', qty: 1 }] })
     expect(paymentPosts).toBe(0)
