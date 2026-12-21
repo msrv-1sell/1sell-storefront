@@ -5,6 +5,11 @@ export const documentLabels = {
   returns: 'Условия возврата',
 }
 
+export const privacyPolicyLabels = {
+  ru: 'Политика обработки персональных данных',
+  en: 'Privacy policy',
+}
+
 export type SaleTerms = {
   tenantId: string
   version: string

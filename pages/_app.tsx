@@ -8,6 +8,7 @@ import Head from "next/head";
 import { AppearanceProvider } from "../components/StoreAppearance";
 import { sendWebVital, setBrowserMonitoringAllowed } from "../lib/monitoring";
 import { isExistingOrderPage, storeComplaintsLabel } from "../lib/legal-publication";
+import { storefrontPageLanguage } from "../lib/storefront-locales";
 import "../styles/globals.css";
 import "../styles/storefront-home.css";
 
@@ -33,11 +34,11 @@ export default function App({ Component, pageProps, router }: AppProps) {
                 {require('react').createElement('meta', { name: 'theme-color', content: '#111827' })}
               </Head>
               <OptionalServices />
-              <SkipLink />
+              <SkipLink pathname={router.pathname} />
               <main id="main">
                 <StorePage pathname={router.pathname}><Component {...pageProps} /></StorePage>
               </main>
-              <SaleTermsFooter showSeller={!pageProps.saleTerms} />
+              <SaleTermsFooter showSeller={!pageProps.saleTerms} localize={router.pathname === '/cart'} />
               <LangSwitcher />
           </StoreProviders>
         </SaleTermsProvider>
@@ -88,7 +89,8 @@ function LangSwitcher() {
 }
 
 
-function SkipLink() {
+function SkipLink({ pathname }: { pathname: string }) {
+  const { lang } = useI18n();
   const [focused, setFocused] = useState(false);
   const hidden: React.CSSProperties = { position: "absolute", left: -10000, top: "auto", width: 1, height: 1, overflow: "hidden" };
   const visible: React.CSSProperties = { position: "static", width: "auto", height: "auto" };
@@ -99,21 +101,25 @@ function SkipLink() {
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
     >
-      Пропустить к содержимому
+      {storefrontPageLanguage(pathname, lang) === 'en' ? 'Skip to content' : 'Пропустить к содержимому'}
     </a>
   );
 }
 
 
 
-function SaleTermsFooter({ showSeller }: { showSeller: boolean }) {
+function SaleTermsFooter({ showSeller, localize }: { showSeller: boolean; localize: boolean }) {
   const { terms, privacy, complaints } = useStorePolicies();
+  const { lang } = useI18n();
+  const language = localize ? lang : 'ru';
   const sellerTerms = showSeller ? terms?.terms : null;
   return sellerTerms || privacy || complaints ? (
     <footer style={{ maxWidth: 1200, margin: "0 auto", padding: 16 }}>
-      {sellerTerms && <SellerTerms terms={sellerTerms} current />}
-      {privacy && <PrivacyPolicyLink notice={privacy} />}
-      {complaints && <p><a href={complaints} target="_blank" rel="noopener noreferrer">{storeComplaintsLabel}</a></p>}
+      {sellerTerms && <SellerTerms terms={sellerTerms} current lang={language} />}
+      {privacy && <PrivacyPolicyLink notice={privacy} lang={language} />}
+      {complaints && <p><a href={complaints} target="_blank" rel="noopener noreferrer">
+        {language === 'en' ? 'Contact the seller or submit a complaint' : storeComplaintsLabel}
+      </a></p>}
     </footer>
   ) : null;
 }

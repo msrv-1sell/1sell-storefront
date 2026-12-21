@@ -1,9 +1,11 @@
 import type { GetServerSideProps } from "next";
+import Head from "next/head";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getSession, setSession, sessionEventName, Session } from "../lib/session";
 import { buyerFetch, localReturnPath, orderHistoryLoginHref } from "../lib/buyer-session";
 import AgentGrant from "../components/AgentGrant";
 import { useToast } from "../lib/toast";
+import { useI18n } from "../lib/i18n";
 import useSWR from 'swr'
 import Header from "../components/Header";
 import LoginForm from "../components/LoginForm";
@@ -91,6 +93,8 @@ export const getServerSideProps: GetServerSideProps<AccountProps> = async ({ req
 export default function AccountPage({
   legacyPaymentMethods = true, orderLoginEnabled = false, initialOrderLogin = false,
 }: AccountProps) {
+  const { lang } = useI18n();
+  const title = <Head><title>{lang === 'en' ? 'Account — 1sell' : 'Личный кабинет — 1sell'}</title></Head>;
   const { legal, privacy, pending } = useStorePolicies();
   const mayCollect = !pending && legal?.collectionAllowed !== false;
   const mayManageLegacyPaymentMethods = mayCollect && !legal && legacyPaymentMethods;
@@ -391,6 +395,7 @@ export default function AccountPage({
       orderLogin || (mayCollect ? legal?.checkoutAllowed === false : reauth)
     );
     if (!mayCollect && !orderHistoryOnly) return <>
+      {title}
       <StoreUnavailable />
       {!pending && orderLoginEnabled && <p className="sf-container">
         <a href={orderHistoryLoginHref()}>Войти для просмотра заказов</a>
@@ -398,6 +403,7 @@ export default function AccountPage({
     </>;
     return (
       <>
+        {title}
         <Header />
         
         <div style={{ 
@@ -417,6 +423,7 @@ export default function AccountPage({
 
   return (
     <>
+      {title}
       <Header />
       
       <div style={{ maxWidth: 900, margin: "0 auto", padding: 16 }}>

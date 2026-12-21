@@ -29,10 +29,12 @@ let priorAgentPurchase = false
 let loseOrderResponse = false
 let committed: { id: string; guest: string } | undefined
 let cartQuantity = 1
+let cartVariantLabel: string | undefined
 const resultReads: Array<{ key: string | undefined; payload: boolean }> = []
 
 let appearanceStatus = 200
 let appearanceData: unknown = { version: null, settings: null }
+let catalogBreadcrumb = false
 let sitemapProductsStatus = 200
 let sitemapTenantOverride: 'appearance' | 'products' | undefined
 let otpLoginFixture = false
@@ -124,9 +126,18 @@ const core = createServer(async (req, res) => {
     return json(200, {})
   }
   if (path === '/api/v1/cart' && req.method === 'GET') return json(200, {
-    id: 'synthetic-cart', items: [{ offer_id: 'sample-offer', qty: cartQuantity, price: 250 }],
+    id: 'synthetic-cart', items: [{
+      offer_id: 'sample-offer', qty: cartQuantity, price: 250,
+      ...(cartVariantLabel && { title: 'Учебный товар', variant_label: cartVariantLabel }),
+    }],
   })
-  if (path === '/api/v1/catalog/products/sample') return json(200, { id: 'sample', title: 'Учебный товар', published_reviews: 'shop' })
+  if (path === '/api/v1/catalog/products/sample') return json(200, {
+    id: 'sample', title: 'Учебный товар', published_reviews: 'shop',
+    ...(catalogBreadcrumb && { category_path: ['bags'], specifications: { 'Объём': '18 л', color: 'Синий' } }),
+  })
+  if (path === '/api/v1/catalog/categories') return json(200, [{
+    id: 'synthetic-bags', code: 'bags', title: 'Сумки продавца', parent_id: null, level: 0, path: 'bags',
+  }])
   if (path === '/api/v1/catalog/offers') return json(200, [{
     id: 'sample-offer', sku: 'SAMPLE', product_id: 'sample', available_quantity: 3, in_stock: true,
     price: { offer_id: 'sample-offer', price_type: 'regular', amount: 250, currency: 'RUB' },
@@ -259,9 +270,11 @@ test.beforeEach(async ({ context }) => {
   loseOrderResponse = false
   committed = undefined
   cartQuantity = 1
+  cartVariantLabel = undefined
   resultReads.length = 0
   appearanceStatus = 200
   appearanceData = { version: null, settings: null }
+  catalogBreadcrumb = false
   sitemapProductsStatus = 200
   sitemapTenantOverride = undefined
   otpLoginFixture = false
@@ -271,6 +284,83 @@ test.beforeEach(async ({ context }) => {
     [shopA, shopB].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort(),
   )
 })
+
+for (const layout of ['standard', 'editorial']) {
+  for (const width of [390, 1440]) {
+    test(`подписи required переключаются RU/EN для ${layout} на ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      catalogBreadcrumb = layout === 'editorial'
+      cartVariantLabel = 'Размер M · Цвет ткани «Синий · Объём» · Объём 18 л'
+      appearanceData = layout === 'editorial'
+        ? { version: 'test-editorial', settings: { theme: 'soft', brand: 'Название продавца' }, layout }
+        : { version: null, settings: null, layout }
+      const switchTo = async (target: 'ru' | 'en') => {
+        await page.getByRole('button', { name: target === 'en' ? 'RU' : 'EN', exact: true }).click()
+        await expect(page.locator('html')).toHaveAttribute('lang', target)
+      }
+
+      await page.goto(shopA + '/product/sample')
+      await expect(page.locator(`[data-storefront-layout="${layout}"]`)).toBeVisible()
+      const breadcrumbs = page.locator('nav').filter({ has: page.locator('ol') })
+      const header = page.locator('header')
+      await expect(breadcrumbs.getByRole('link', { name: 'Главная', exact: true })).toHaveAttribute('href', '/')
+      await expect(breadcrumbs.getByRole('link', { name: 'Каталог', exact: true })).toHaveAttribute('href', '/catalog')
+      await expect(header.getByRole('link', { name: privacyLabel })).toHaveAttribute('href', privacy.url)
+      await switchTo('en')
+      await expect(breadcrumbs.getByRole('link', { name: 'Home', exact: true })).toHaveAttribute('href', '/')
+      await expect(breadcrumbs.getByRole('link', { name: 'Catalog', exact: true })).toHaveAttribute('href', '/catalog')
+      await expect(breadcrumbs).toContainText('Учебный товар')
+      if (catalogBreadcrumb) {
+        await expect(breadcrumbs.getByRole('link', { name: 'Сумки продавца' })).toHaveAttribute('href', '/catalog/bags')
+        await expect(page.getByRole('region', { name: 'Product specifications' })).toContainText('Объём')
+        await expect(page.getByRole('region', { name: 'Product specifications' })).toContainText('Синий')
+      }
+      await expect(header.getByRole('link', { name: 'Privacy policy', exact: true })).toHaveAttribute('href', privacy.url)
+      const skip = page.getByRole('link', { name: 'Skip to content', exact: true })
+      await expect(skip).toHaveAttribute('href', '#main')
+      await skip.focus()
+      await expect(skip).toBeFocused()
+      await skip.press('Enter')
+      await expect(page).toHaveURL(/#main$/)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+
+      await header.getByRole('link', { name: /^Cart/ }).click()
+      await expect(page.getByRole('heading', { name: 'Cart', exact: true })).toBeVisible()
+      await expect(page.getByText(cartVariantLabel, { exact: true })).toBeVisible()
+      await expect(page.getByRole('spinbutton', { name: `Quantity for Учебный товар, ${cartVariantLabel}` })).toHaveValue('1')
+      const legal = page.getByRole('contentinfo')
+      await expect(legal.getByRole('heading', { name: 'Seller and terms of sale' })).toBeVisible()
+      await expect(legal).toContainText('Учебный продавец А')
+      await expect(legal).toContainText(`Current terms version ${termsVersion}`)
+      await expect(legal).toContainText(`Policy version ${privacy.version}`)
+      await expect(legal.getByRole('link', { name: 'Public offer' })).toHaveAttribute('href', 'https://docs.example.test/store-a/offer')
+      await expect(legal.getByRole('link', { name: 'Privacy policy' })).toHaveAttribute('href', privacy.url)
+      await expect(legal.getByRole('link', { name: 'Contact the seller or submit a complaint' })).toHaveAttribute('href', aContact)
+      await switchTo('ru')
+      await expect(legal.getByRole('heading', { name: 'Продавец и условия продажи' })).toBeVisible()
+      await expect(page.getByText(cartVariantLabel, { exact: true })).toBeVisible()
+      await expect(page.getByRole('spinbutton', { name: `Количество для Учебный товар, ${cartVariantLabel}` })).toHaveValue('1')
+      await expect(legal.getByRole('link', { name: 'Публичная оферта' })).toHaveAttribute('href', 'https://docs.example.test/store-a/offer')
+      await expect(page.getByRole('link', { name: 'Пропустить к содержимому', exact: true })).toHaveAttribute('href', '#main')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+
+      await page.goto(shopA + '/account')
+      await expect(page.getByRole('heading', { name: 'Вход в аккаунт' })).toBeVisible()
+      await expect(page).toHaveTitle('Личный кабинет — 1sell')
+      await switchTo('en')
+      await expect(page).toHaveTitle('Account — 1sell')
+      await page.reload()
+      await expect(page.getByRole('heading', { name: 'Sign in to your account' })).toBeVisible()
+      await expect(page).toHaveTitle('Account — 1sell')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+
+      await page.goto(shopA + '/checkout')
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+      await expect(header.getByRole('link', { name: privacyLabel })).toHaveAttribute('href', privacy.url)
+      await expect(page.getByRole('link', { name: 'Пропустить к содержимому', exact: true })).toHaveAttribute('href', '#main')
+    })
+  }
+}
 
 for (const width of [390, 1440]) {
   test(`магазин А показывает политику до checkout, восстановления и отзывов на ${width}px`, async ({ page }) => {

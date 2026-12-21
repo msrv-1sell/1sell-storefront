@@ -2,12 +2,13 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useCart } from '../lib/cart_context';
-import { formatSaleAmount } from '../lib/sale-terms';
+import { formatSaleAmount, privacyPolicyLabels } from '../lib/sale-terms';
 import { useI18n } from '../lib/i18n';
 import { getSession, setSession as persistSession, Session, sessionEventName } from '../lib/session';
 import UserProfile from './UserProfile';
 import { AppearanceNavigation, useStoreAppearance } from './StoreAppearance';
 import { useStorePolicies } from './SaleTerms';
+import { storefrontPageLanguage } from '../lib/storefront-locales';
 
 interface HeaderProps {
   onSearch?: (query: string) => void;
@@ -112,7 +113,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true, className }) =
         {/* Поиск - по центру */}
         {mayCollect && <form className="storefront-search" onSubmit={handleSearch}>
           {legal && privacy && <a href={privacy.url} rel="noopener noreferrer" target="_blank" className="store-privacy-link">
-            Политика обработки персональных данных
+            {privacyPolicyLabels[storefrontPageLanguage(router.pathname, lang)]}
           </a>}
           <div style={{ position: 'relative' }}>
             <input

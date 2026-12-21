@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { documentLabels, type PrivacyNotice, type PublicSaleTermsState, type SaleTerms, type SaleTermsState, type StoreLegalAdmission } from '../lib/sale-terms'
+import { documentLabels, privacyPolicyLabels, type PrivacyNotice, type PublicSaleTermsState, type SaleTerms, type SaleTermsState, type StoreLegalAdmission } from '../lib/sale-terms'
 import { storeUnavailableText, storeUnavailableTitle } from '../lib/legal-publication'
 
 const PolicyContext = createContext<{
@@ -94,25 +94,38 @@ export function StoreUnavailable({ checkout = false }: { checkout?: boolean }) {
 export function PrivacyPolicyLink({ notice, lang = 'ru' }: { notice: PrivacyNotice; lang?: 'ru' | 'en' }) {
   return (
     <span className="store-privacy-notice">
-      <a href={notice.url} target="_blank" rel="noopener noreferrer">{lang === 'en' ? 'Privacy policy' : 'Политика обработки персональных данных'}</a>
+      <a href={notice.url} target="_blank" rel="noopener noreferrer">{privacyPolicyLabels[lang]}</a>
       {' '}<span>{lang === 'en' ? 'Policy version' : 'Редакция политики'} {notice.version}</span>
     </span>
   )
 }
 
-export function SellerTerms({ terms, current = false }: { terms: SaleTerms; current?: boolean }) {
+const englishDocumentLabels: typeof documentLabels = {
+  offer: 'Public offer',
+  payment: 'Payment terms',
+  delivery: 'Delivery terms',
+  returns: 'Return terms',
+}
+
+export function SellerTerms({ terms, current = false, lang = 'ru' }: {
+  terms: SaleTerms; current?: boolean; lang?: 'ru' | 'en'
+}) {
   const { seller, documents, version } = terms
+  const links = lang === 'en' ? englishDocumentLabels : documentLabels
+  const versionLabel = lang === 'en'
+    ? (current ? 'Current terms version' : 'Terms version')
+    : (current ? 'Текущая версия условий' : 'Версия условий')
   return (
     <section>
-      <h2>Продавец и условия продажи</h2>
-      <p>{seller.name} · ИНН {seller.inn} · ОГРН / ОГРНИП {seller.registrationNumber}</p>
+      <h2>{lang === 'en' ? 'Seller and terms of sale' : 'Продавец и условия продажи'}</h2>
+      <p>{seller.name} · {lang === 'en' ? 'INN' : 'ИНН'} {seller.inn} · {lang === 'en' ? 'OGRN / OGRNIP' : 'ОГРН / ОГРНИП'} {seller.registrationNumber}</p>
       <p>{seller.address} · {seller.email}</p>
       <ul>
         {(Object.keys(documentLabels) as Array<keyof typeof documentLabels>).map(key => (
-          <li key={key}><a href={documents[key]} target="_blank" rel="noopener noreferrer">{documentLabels[key]}</a></li>
+          <li key={key}><a href={documents[key]} target="_blank" rel="noopener noreferrer">{links[key]}</a></li>
         ))}
       </ul>
-      <p>{current ? 'Текущая версия условий' : 'Версия условий'} {version}</p>
+      <p>{versionLabel} {version}</p>
     </section>
   )
 }
