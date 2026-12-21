@@ -61,7 +61,7 @@ const core = createServer(async (req, res) => {
       res.writeHead(204).end()
       return
     }
-    return json(200, { id: 'cart-test', total: cart.length * offer.price, items: cart })
+    return json(200, { id: 'cart-test', total: cart.reduce((total, item) => total + item.price * item.qty, 0), items: cart })
   }
   if (req.url === '/api/v1/checkout/shipping/quote') {
     const input = await body()
@@ -150,6 +150,55 @@ async function checkout(page: Page) {
   await page.getByLabel('Имя', { exact: true }).fill('Синтетический покупатель')
   await page.getByLabel('Email', { exact: true }).fill('buyer@example.test')
   await page.getByRole('checkbox', { name: /Принимаю оферту/ }).check()
+}
+
+for (const [width, longAccount] of [[320, false], [320, true], [390, false], [1440, true]] as const) {
+  test(`шапка корзины и оформления с ${longAccount ? 'длинным email' : 'активной сессией'} помещается при ширине ${width}`, async ({ page }) => {
+    const email = longAccount ? 'synthetic-buyer-with-a-very-long-account-name@example.test' : 'signed@example.com'
+    cart = [{ ...offer, price: 235 }]
+    await page.setViewportSize({ width, height: 900 })
+    await page.addInitScript(email => {
+      localStorage.setItem('sf_session_v1', JSON.stringify({ email, token: 'synthetic-buyer' }))
+    }, email)
+    await page.goto('/cart')
+    for (const path of ['/cart', '/checkout']) {
+      await expect(page).toHaveURL(new RegExp(`${path}$`))
+      const nav = page.locator('header nav').first()
+      const cartLink = nav.getByRole('link', { name: /Корзина/ })
+      const profile = nav.getByRole('button', { name: email })
+      await expect(cartLink).toContainText(/1\s*товар/)
+      await expect(cartLink).toContainText(/235,00\s*₽/)
+      await expect(profile).toBeVisible()
+      const documentWidth = () => page.evaluate(() => document.documentElement.scrollWidth)
+      expect(await documentWidth()).toBe(width)
+      const cartBox = await cartLink.boundingBox()
+      const profileBox = await profile.boundingBox()
+      expect(cartBox!.x + cartBox!.width).toBeLessThanOrEqual(profileBox!.x)
+      expect(profileBox!.x + profileBox!.width).toBeLessThanOrEqual(width)
+      expect(await cartLink.locator('span').evaluateAll(labels => labels.map(label => {
+        const range = document.createRange()
+        range.selectNodeContents(label)
+        return new Set([...range.getClientRects()].map(rect => rect.top)).size
+      }))).toEqual([1, 1, 1])
+
+      await profile.focus()
+      await page.keyboard.press('Enter')
+      await expect(profile).toHaveAttribute('aria-expanded', 'true')
+      const panel = nav.locator(`[id="${await profile.getAttribute('aria-controls')}"]`)
+      await expect(panel.getByText(email, { exact: true })).toBeVisible()
+      const panelBox = await panel.boundingBox()
+      expect(panelBox!.x).toBeGreaterThanOrEqual(0)
+      expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(width)
+      expect(await documentWidth()).toBe(width)
+      await page.keyboard.press('Tab')
+      await expect(panel.getByRole('button', { name: /Редактировать профиль/ })).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(profile).toHaveAttribute('aria-expanded', 'false')
+      await expect(profile).toBeFocused()
+      if (path === '/cart') await page.getByRole('link', { name: 'Перейти к оформлению' }).click()
+    }
+    expect(submissions).toHaveLength(0)
+  })
 }
 
 test('корьер СДЭК принимает данные получателя без ПВЗ и не отражает адрес в ошибке', async ({ page, request }, testInfo) => {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useId, useRef, useState } from 'react'
 import { Session, setSession } from '../lib/session'
 import { useToast } from '../lib/toast'
 import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms'
@@ -11,6 +11,8 @@ interface UserProfileProps {
 const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
   const { legal, privacy } = useStorePolicies()
   const [showProfile, setShowProfile] = useState(false)
+  const profileButton = useRef<HTMLButtonElement>(null)
+  const profilePanelId = useId()
   const [isEditing, setIsEditing] = useState(false)
   const [profileData, setProfileData] = useState({
     name: '',
@@ -54,15 +56,26 @@ const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
   }
 
   return (
-    <div style={{ position: 'relative' }}>
+    <div style={{ position: 'relative', minWidth: 0, maxWidth: '16rem' }} onKeyDown={event => {
+      if (event.key === 'Escape' && showProfile && !isEditing) {
+        event.preventDefault()
+        setShowProfile(false)
+        profileButton.current?.focus()
+      }
+    }}>
       {/* Кнопка профиля */}
       <button
-        onClick={() => setShowProfile(!showProfile)}
+        type="button"
+        className="storefront-profile-toggle"
+        ref={profileButton}
+        aria-expanded={showProfile}
+        aria-controls={showProfile ? profilePanelId : undefined}
+        onClick={() => setShowProfile(open => !open)}
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 8,
-          padding: '8px 12px',
+          justifyContent: 'flex-start',
+          width: '100%',
           backgroundColor: 'white',
           border: '1px solid #d1d5db',
           borderRadius: 8,
@@ -80,9 +93,8 @@ const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
           e.currentTarget.style.backgroundColor = 'white'
         }}
       >
-        <div style={{
-          width: 32,
-          height: 32,
+        <span aria-hidden="true" className="storefront-profile-avatar" style={{
+          flexShrink: 0,
           borderRadius: '50%',
           backgroundColor: '#2563eb',
           color: 'white',
@@ -93,16 +105,16 @@ const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
           fontWeight: 500
         }}>
           {session.email.charAt(0).toUpperCase()}
-        </div>
-        <span>{session.email}</span>
-        <span style={{ fontSize: 12, color: '#6b7280' }}>
+        </span>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{session.email}</span>
+        <span aria-hidden="true" style={{ flexShrink: 0, fontSize: 12, color: '#6b7280' }}>
           {showProfile ? '▲' : '▼'}
         </span>
       </button>
 
       {/* Выпадающее меню профиля */}
       {showProfile && (
-        <div style={{
+        <div id={profilePanelId} style={{
           position: 'absolute',
           top: '100%',
           right: 0,
@@ -111,7 +123,7 @@ const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
           border: '1px solid #d1d5db',
           borderRadius: 8,
           boxShadow: '0 10px 25px rgba(0,0,0,0.1)',
-          minWidth: 280,
+          width: 'min(280px, calc(100vw - 32px))',
           zIndex: 1000
         }}>
           {/* Заголовок */}
@@ -123,7 +135,8 @@ const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
               fontSize: 16,
               fontWeight: 600,
               color: '#111827',
-              marginBottom: 4
+              marginBottom: 4,
+              overflowWrap: 'anywhere'
             }}>
               {session.email}
             </div>

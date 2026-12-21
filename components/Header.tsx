@@ -155,14 +155,16 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true, className }) =
         </form>}
 
         {/* Навигация */}
-        <nav style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <Link href="/cart" style={{
+        <nav className="storefront-header-nav">
+          <Link href="/cart" className="storefront-header-cart" style={{
             textDecoration: 'none',
             color: '#374151',
             fontSize: 14,
             fontWeight: 500,
             display: 'flex',
             alignItems: 'center',
+            minWidth: 0,
+            overflowWrap: 'anywhere',
             gap: 8,
             padding: '8px 12px',
             borderRadius: 6,
