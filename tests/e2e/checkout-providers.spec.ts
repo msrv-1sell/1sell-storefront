@@ -178,8 +178,20 @@ for (const [width, longAccount] of [[320, false], [320, true], [390, false], [14
       expect(await cartLink.locator('span').evaluateAll(labels => labels.map(label => {
         const range = document.createRange()
         range.selectNodeContents(label)
-        return new Set([...range.getClientRects()].map(rect => rect.top)).size
-      }))).toEqual([1, 1, 1])
+        const bounds = label.getBoundingClientRect()
+        const lines: DOMRect[] = []
+        let fits = true
+        for (const rect of range.getClientRects()) {
+          if (rect.width === 0 || rect.height === 0) continue
+          fits &&= rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
+          const sameLine = lines.some(line => {
+            const overlap = Math.min(line.bottom, rect.bottom) - Math.max(line.top, rect.top)
+            return overlap > Math.min(line.height, rect.height) / 2
+          })
+          if (!sameLine) lines.push(rect)
+        }
+        return { lines: lines.length, fits }
+      }))).toEqual(Array(3).fill({ lines: 1, fits: true }))
 
       await profile.focus()
       await page.keyboard.press('Enter')

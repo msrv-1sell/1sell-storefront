@@ -165,18 +165,13 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true, className }) =
             alignItems: 'center',
             minWidth: 0,
             overflowWrap: 'anywhere',
-            gap: 8,
-            padding: '8px 12px',
             borderRadius: 6,
             backgroundColor: itemCount > 0 ? '#f3f4f6' : 'transparent',
             transition: 'background-color 0.2s'
           }}>
             <span>{t('cart')}</span>
             {itemCount > 0 && (
-              <div style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
+              <div className="storefront-header-cart-details" style={{
                 fontSize: 12,
                 lineHeight: 1.2
               }}>
