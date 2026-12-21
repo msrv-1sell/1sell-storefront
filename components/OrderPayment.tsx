@@ -11,6 +11,7 @@ type Payment = {
   currency: string
   payment_status: string
   reservation_state: string
+  order_cancelled?: true
   next_action: { type: 'redirect'; redirect_url: string } | null
   refund_summary?: RefundAmounts | null
 }
@@ -178,6 +179,7 @@ function PaymentStatus({
     ['not_started', 'created', 'pending', 'requires_action'].includes(payment.payment_status)
   const canCancel = allowCancel && payment?.reservation_state === 'held' &&
     ['not_started', 'unavailable'].includes(payment.payment_status)
+  const orderCancelled = cancelled || payment?.order_cancelled === true
   const version = acceptance?.version ?? (acceptance?.legacyResponse ? saleTermsReceipt?.version : undefined)
   const statuses: Record<string, string> = labels.statuses
 
@@ -192,12 +194,12 @@ function PaymentStatus({
       </>}
       {payment && <>
         {!isPaidOrRefunded(payment.payment_status) && <p>{canPay ? labels.due : labels.total} {payment.amount} {payment.currency}</p>}
-        <p role="status">{statuses[payment.payment_status] || payment.payment_status}</p>
+        {!orderCancelled && <p role="status">{statuses[payment.payment_status] || payment.payment_status}</p>}
         {canPay && testPayment && <p>{labels.testPayment}</p>}
         {payment.payment_status === 'unavailable' && <p>{canCancel ? labels.unavailableCanCancel : labels.unavailableHelp}</p>}
         <RefundSummary summary={payment.refund_summary} />
       </>}
-      {cancelled && <p role="status">{labels.cancelled} {labels.released}</p>}
+      {orderCancelled && <p role="status">{labels.cancelled} {labels.released}</p>}
       {error && <p role="alert">{labels[error]}</p>}
       {signInRequired && signInHref && <p><a href={signInHref}>{labels.signIn}</a></p>}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>

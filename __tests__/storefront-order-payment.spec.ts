@@ -273,6 +273,25 @@ test('projects only payment display fields and sends an HTTPS redirect only on a
   }
 })
 
+test.each([
+  ['released', 'cancelled', null, true],
+  ['released', 'cancelled', 'synthetic-internal', undefined],
+  ['released', 'cancelled', undefined, undefined],
+  ['expired', 'cancelled', null, undefined],
+  ['released', 'failed', null, undefined],
+])('identifies order cancellation from Core without forwarding the payment ID (%s, %s, %s)', async (
+  reservation_state, payment_status, payment_id, orderCancelled,
+) => {
+  upstream.mockResolvedValueOnce(Response.json({ ...paymentState, reservation_state, payment_status, payment_id }))
+  const { req, res } = createMocks({ method: 'GET', query: { id }, headers: { ...headers, authorization: 'Bearer buyer-token' } })
+  await payment(req, res)
+  expect(res.statusCode).toBe(200)
+  expect(res.getHeader('Cache-Control')).toBe('private, no-store')
+  expect(res._getJSONData()).toEqual({
+    ...paymentState, reservation_state, payment_status, ...(orderCancelled && { order_cancelled: true }), next_action: null,
+  })
+})
+
 test('retrieves a committed order with the original session and forwards only the safe result', async () => {
   const provision = createMocks({ method: 'POST', query: { id }, headers })
   await prepare(provision.req, provision.res)

@@ -60,6 +60,8 @@ export default withStore(async (req, res, store) => {
     const result = await upstream.json()
     const payment = paymentResponse.parse(result)
     if (payment.order_id !== id) return res.status(502).json({ error: 'order_payment_unavailable' })
+    const orderCancelled = payment.reservation_state === 'released' &&
+      payment.payment_status === 'cancelled' && result.payment_id === null
     if (req.method === 'GET') {
       const version = upstream.headers.get('X-Sale-Terms-Version')
       if (version) res.setHeader('X-Sale-Terms-Version', version)
@@ -67,7 +69,8 @@ export default withStore(async (req, res, store) => {
     const redirectAllowed = req.method === 'POST' && payment.reservation_state === 'held' &&
       ['created', 'pending', 'requires_action'].includes(payment.payment_status)
     return res.status(upstream.status).json({
-      ...payment, next_action: redirectAllowed ? providerRedirect(result.next_action) : null,
+      ...payment, ...(orderCancelled && { order_cancelled: true }),
+      next_action: redirectAllowed ? providerRedirect(result.next_action) : null,
     })
   } catch {
     return res.status(502).json({ error: 'order_payment_unavailable' })

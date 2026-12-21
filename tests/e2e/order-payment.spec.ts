@@ -20,6 +20,7 @@ const requestMarker = { 'x-requested-with': 'storefront' }
 type FixtureCheckout = {
   buyer?: string
   session?: string
+  paymentId?: string
   payment: string
   reserve: string
   releases: number
@@ -98,6 +99,7 @@ test.beforeAll(async () => {
         if (req.method === 'POST') fixture.paymentPosts++
         return json(200, {
           order_id: id, amount: host === '127.0.0.1' ? '1150.00' : '2350.00', currency: 'RUB',
+          payment_id: fixture.paymentId ?? null,
           payment_status: fixture.payment, reservation_state: fixture.reserve, next_action: null,
         })
       }
@@ -308,6 +310,11 @@ for (const width of [390, 1440]) {
     await expect(cancelButton).toHaveCount(0)
     await expect(page.getByText('Оплата подтверждена', { exact: true })).toHaveCount(0)
 
+    await page.reload()
+    await expect(page.getByRole('status').filter({ hasText: /^Заказ отменён\. Резерв снят\.$/ })).toBeVisible()
+    await expect(page.getByText('Платёж отменён', { exact: true })).toHaveCount(0)
+    await expect(cancelButton).toHaveCount(0)
+
     const replays = await Promise.all([1, 2].map(() => page.request.post(cancelPath, { headers: requestMarker })))
     expect(replays.map(response => response.status())).toEqual([200, 200])
     expect(order).toMatchObject({ releases: 1, reserve: 'released', paymentPosts: 0 })
@@ -362,7 +369,22 @@ test('a signed-in buyer sees current cancellation availability in the order card
   await expect(page.getByRole('button', { name: 'Proceed to payment' })).toHaveCount(0)
   await cancel.click()
   await expect(page.getByText('Order cancelled. Reservation released.', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('status').filter({ hasText: /^Order cancelled\. Reservation released\.$/ })).toBeVisible()
+  await expect(page.getByText('Payment cancelled', { exact: true })).toHaveCount(0)
+  await expect(cancel).toHaveCount(0)
   expect(unpaid).toMatchObject({ releases: 1, reserve: 'released', paymentPosts: 0 })
+})
+
+test('checkout still displays the cancellation of an existing payment', async ({ page, baseURL }) => {
+  const id = 'web-cancel-provider-payment'
+  const order = await createCancellationFixture(page.request, baseURL!, id)
+  Object.assign(order, { payment: 'cancelled', paymentId: 'synthetic-provider-payment', reserve: 'released' })
+  await page.goto(`/checkout/return?order_id=${id}`)
+  await expect(page.getByRole('status').filter({ hasText: /^Платёж отменён$/ })).toBeVisible()
+  await expect(page.getByText('Заказ отменён. Резерв снят.', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Отменить заказ', exact: true })).toHaveCount(0)
+  expect(order.paymentPosts).toBe(0)
 })
 
 test('guest retries order creation and reconciles payment after returning from the provider', async ({ page }) => {
