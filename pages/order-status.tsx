@@ -1,8 +1,8 @@
 import { buyerFetch, useBuyerToken } from '../lib/buyer-session'
-import { readCheckoutReceipt } from '../lib/checkout-receipt'
+import { readCheckoutReceipt, saveCheckoutReceipt } from '../lib/checkout-receipt'
 import { formatSaleAmount, readAcceptedSaleTermsVersion, readStoredSaleTermsReceipt, type SaleTermsReceipt } from '../lib/sale-terms'
 import { getSession } from '../lib/session'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Header from '../components/Header'
 import { useI18n } from '../lib/i18n'
 
@@ -13,6 +13,8 @@ const copy = {
     unavailable: 'Заказ недоступен.', failed: 'Не удалось загрузить заказ.',
     order: 'Заказ №', accepted: 'принят', cancelled: 'отменён', seller: 'Продавец', status: 'Статус',
     total: 'Сумма', terms: 'Принята версия условий', paid: 'Оплата подтверждена',
+    cancel: 'Отменить заказ', cancelling: 'Отменяем заказ…',
+    cancelClosed: 'Этот заказ уже нельзя отменить.', cancelFailed: 'Не удалось отменить заказ. Попробуйте ещё раз.',
   },
   en: {
     title: 'Order status', id: 'Order ID', check: 'Check', share: 'Copy link',
@@ -20,11 +22,13 @@ const copy = {
     unavailable: 'Order unavailable.', failed: 'Could not load the order.',
     order: 'Order #', accepted: 'received', cancelled: 'cancelled', seller: 'Seller', status: 'Status',
     total: 'Total', terms: 'Accepted terms version', paid: 'Payment confirmed',
+    cancel: 'Cancel order', cancelling: 'Cancelling order…',
+    cancelClosed: 'This order can no longer be cancelled.', cancelFailed: 'Could not cancel the order. Try again.',
   },
 }
 
 type Order = { id: string; status?: string; total?: number; saleTermsVersion?: string; paymentConfirmed: boolean }
-type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt> & { cancelled?: true }; error?: 'unavailable' | 'failed' }
+type Result = { order?: Order; receipt?: Partial<SaleTermsReceipt> & { cancelled?: true; canCancel?: true }; error?: 'unavailable' | 'failed' }
 type Lookup = { id: string; allowLocalReceipt: boolean; revision: number }
 const TERMINAL_STATUSES = new Set(['paid', 'fulfilled', 'failed', 'cancelled', 'canceled', 'completed'])
 
@@ -34,12 +38,51 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
   const { lang } = useI18n()
   const labels = copy[lang]
   const [result, setResult] = useState<Result>()
+  const activeCancel = useRef<AbortController | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<'unavailable' | 'cancelClosed' | 'cancelFailed'>()
+  useEffect(() => () => activeCancel.current?.abort(), [])
+
+  async function cancelGuestOrder() {
+    const local = readCheckoutReceipt(id)
+    if (activeCancel.current || token || getSession()?.token || !local?.canCancel) return
+    const controller = new AbortController()
+    activeCancel.current = controller
+    setCancelling(true)
+    setCancelError(undefined)
+    try {
+      const response = await fetch(`/api/orders/${encodeURIComponent(id)}/cancel`, {
+        method: 'POST', headers: { 'x-requested-with': 'storefront' }, cache: 'no-store', signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
+      if (response.ok) {
+        const order = await response.json()
+        if (controller.signal.aborted) return
+        if (order?.id !== id || order.status !== 'cancelled') throw new Error('Unexpected cancellation result')
+        saveCheckoutReceipt(id, local.total, 'cancelled')
+        setResult(previous => previous?.receipt && { receipt: { ...previous.receipt, cancelled: true, canCancel: undefined } })
+      } else if ([401, 403, 404, 409].includes(response.status)) {
+        saveCheckoutReceipt(id, local.total)
+        setResult(previous => previous?.receipt && { receipt: { ...previous.receipt, canCancel: undefined } })
+        setCancelError(response.status === 409 ? 'cancelClosed' : 'unavailable')
+      } else {
+        setCancelError('cancelFailed')
+      }
+    } catch {
+      if (!controller.signal.aborted) setCancelError('cancelFailed')
+    } finally {
+      if (!controller.signal.aborted) {
+        activeCancel.current = null
+        setCancelling(false)
+      }
+    }
+  }
 
   useEffect(() => {
     const saved = readStoredSaleTermsReceipt(id)
     if (allowLocalReceipt && !token) {
       const local = readCheckoutReceipt(id)
-      const receipt = saved ? { ...saved, ...(local?.cancelled && { cancelled: local.cancelled }) } : local
+      const receipt = saved ? { ...saved, canCancel: local?.canCancel, cancelled: local?.cancelled } : local
       if (receipt) {
         setResult({ receipt })
         return
@@ -110,6 +153,9 @@ function OrderStatusResult({ id, token, allowLocalReceipt }: {
         ? formatSaleAmount(receipt.total)
         : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'RUB' }).format(receipt.total)}</p>}
       {version && <p>{labels.terms} {version}</p>}
+      {!token && receipt?.canCancel && !receipt.cancelled && <button type="button" disabled={cancelling}
+        onClick={() => void cancelGuestOrder()}>{cancelling ? labels.cancelling : labels.cancel}</button>}
+      {cancelError && <p role="alert" style={{ color: '#b00' }}>{labels[cancelError]}</p>}
     </section>
   )
 }

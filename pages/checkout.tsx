@@ -427,8 +427,9 @@ function CheckoutForm({
         // The order and its acceptance are already saved on the server.
       }
     }
-    if (!saas && !buyerToken && (cancelled || !seller || !acceptedVersion)) {
-      saveCheckoutReceipt(order.id, order.total, cancelled);
+    if (!saas && !buyerToken && (onPremCheckout || !seller || !acceptedVersion)) {
+      const receiptState = cancelled ? 'cancelled' : onPremCheckout && order.status === 'new' ? 'cancellable' : undefined;
+      saveCheckoutReceipt(order.id, order.total, receiptState);
     }
     if (preserveCart || cancelled) {
       setAcceptedOrder({ href: target, cartPreserved: true, cancelled });

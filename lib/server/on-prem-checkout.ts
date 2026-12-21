@@ -13,7 +13,7 @@ export function validOnPremOrderId(id: unknown): id is string {
 // undefined means disabled. A configured but invalid installation must fail closed.
 export function onPremCheckoutConnection(store: Store): CheckoutConnection | null | undefined {
   const enabled = process.env.ON_PREM_CHECKOUT_ENABLED
-  if (store.hostname || !enabled || enabled === '0') return undefined
+  if (store.hostname || enabled === undefined || enabled === '0') return undefined
   const secret = process.env.ON_PREM_CHECKOUT_SECRET
   const base = process.env.CORE_API_BASE_URL
   if (enabled !== '1' || store.tenantId !== 'default' || !base || !secret || !/^[0-9a-f]{64}$/.test(secret)) return null

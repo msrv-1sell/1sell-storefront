@@ -1,6 +1,7 @@
 import { createMocks } from 'node-mocks-http'
 import orders from '../pages/api/orders'
 import prepare from '../pages/api/orders/[id]/checkout/session'
+import cancel from '../pages/api/orders/[id]/cancel'
 import { onPremCheckoutConnection } from '../lib/server/on-prem-checkout'
 
 const originalEnv = process.env
@@ -115,7 +116,8 @@ test('authenticates a buyer independently of the guest cookie and refuses an inv
 })
 
 test.each([
-  ['ON_PREM_CHECKOUT_ENABLED', 'yes'], ['ON_PREM_CHECKOUT_SECRET', ''], ['ON_PREM_CHECKOUT_SECRET', 'A'.repeat(64)],
+  ['ON_PREM_CHECKOUT_ENABLED', ''], ['ON_PREM_CHECKOUT_ENABLED', 'yes'],
+  ['ON_PREM_CHECKOUT_SECRET', ''], ['ON_PREM_CHECKOUT_SECRET', 'A'.repeat(64)],
   ['CORE_API_BASE_URL', ''], ['CORE_TENANT_ID', 'other'],
 ])('fails closed with an invalid %s when enabled', async (name, value) => {
   process.env[name] = value
@@ -125,6 +127,9 @@ test.each([
   const guest = createMocks({ method: 'POST', headers, query: { id } })
   await prepare(guest.req, guest.res)
   expect(guest.res.statusCode).toBe(503)
+  const cancellation = createMocks({ method: 'POST', headers, query: { id } })
+  await cancel(cancellation.req, cancellation.res)
+  expect(cancellation.res.statusCode).toBe(503)
   expect(send).not.toHaveBeenCalled()
 })
 
@@ -152,7 +157,7 @@ test('denies non-checkout methods, missing storefront provenance, redirects and 
   expect(send).toHaveBeenCalledTimes(2)
 })
 
-test.each([undefined, '0', ''])('keeps the previous path when activation is %p', async enabled => {
+test.each([undefined, '0'])('keeps the previous path when activation is %p', async enabled => {
   if (enabled === undefined) delete process.env.ON_PREM_CHECKOUT_ENABLED
   else process.env.ON_PREM_CHECKOUT_ENABLED = enabled
   send.mockResolvedValueOnce(Response.json({ id }, { status: 201 }))
@@ -164,6 +169,61 @@ test.each([undefined, '0', ''])('keeps the previous path when activation is %p',
   expect(new Headers(init?.headers).has('x-1sell-checkout-secret')).toBe(false)
 })
 
-test('a configured SaaS storefront never opts into the on-prem route', () => {
+test.each(['1',''])('a configured SaaS storefront ignores on-prem activation %p', flag => {
+  process.env.ON_PREM_CHECKOUT_ENABLED = flag
   expect(onPremCheckoutConnection({ hostname: 'saas.example.test', tenantId: 'default' })).toBeUndefined()
+})
+
+test('cancels only the matching guest session and projects the confirmed response', async () => {
+  const cookies = await guestCookie()
+  for (const [guestHeaders, provided, status] of [
+    [{ host: headers.host }, cookies, 403],
+    [headers, {}, 404],
+    [{ ...headers, authorization: 'Basic invalid' }, cookies, 401],
+  ] as const) {
+    const { req, res } = createMocks({ method: 'POST', query: { id }, headers: guestHeaders })
+    req.cookies = provided
+    await cancel(req, res)
+    expect(res.statusCode).toBe(status)
+  }
+  const otherOrder = createMocks({ method: 'POST', query: { id: 'web-other' }, headers })
+  otherOrder.req.cookies = cookies
+  await cancel(otherOrder.req, otherOrder.res)
+  expect(otherOrder.res.statusCode).toBe(404)
+  expect(send).not.toHaveBeenCalled()
+
+  for (const status of [200, 200, 409]) {
+    send.mockResolvedValueOnce(Response.json({ id, status: 'cancelled', guest_email: 'redacted' }, { status }))
+    const { req, res } = createMocks({
+      method: 'POST', query: { id }, headers: { ...headers, 'x-guest-order-session': 'x'.repeat(43) },
+    })
+    req.cookies = cookies
+    await cancel(req, res)
+    expect(res.statusCode).toBe(status)
+    expect(res._getJSONData()).toEqual(status === 200 ? { id, status: 'cancelled' } : { error: 'order_cancel_rejected' })
+    expect(res.getHeader('Cache-Control')).toBe('private, no-store')
+  }
+
+  for (const [url, init] of send.mock.calls) {
+    expect(String(url)).toBe(`http://core.test/api/v1/orders/${id}/cancel`)
+    expect(init).toMatchObject({ method: 'POST', redirect: 'error', cache: 'no-store' })
+    const outbound = new Headers(init?.headers)
+    expect(outbound.get('x-guest-order-session')).toBe(Object.values(cookies)[0])
+    expect(outbound.has('x-1sell-checkout-secret')).toBe(false)
+  }
+})
+
+test('does not use a guest cookie to retry a refused buyer cancellation', async () => {
+  const cookies = await guestCookie()
+  send.mockResolvedValueOnce(Response.json({}, { status: 401 }))
+  const { req, res } = createMocks({
+    method: 'POST', query: { id }, headers: { ...headers, authorization: 'Bearer invalid' },
+  })
+  req.cookies = cookies
+  await cancel(req, res)
+  expect(res.statusCode).toBe(401)
+  expect(send).toHaveBeenCalledTimes(1)
+  const outbound = new Headers(send.mock.calls[0]?.[1]?.headers)
+  expect(outbound.get('authorization')).toBe('Bearer invalid')
+  expect(outbound.has('x-guest-order-session')).toBe(false)
 })

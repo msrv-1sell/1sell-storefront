@@ -19,6 +19,8 @@ const legacySecret = 'synthetic-technical-marker'
 const checkoutSecret = 'a'.repeat(64)
 let protectedStatus = 'new'
 let rejectStock = false
+let rejectGuestCancel = false
+let guestCancelCalls = 0
 const protectedCalls: { key: string | undefined; session: string | undefined; buyer: string | undefined; payload: Record<string, unknown> }[] = []
 
 const core = createServer(async (req, res) => {
@@ -90,6 +92,13 @@ const core = createServer(async (req, res) => {
       return json(201, { id: orderId, status: 'new', total: offer.price, client_secret: legacySecret })
     }
     default:
+      if (url.pathname.endsWith('/cancel') && req.method === 'POST') {
+        const id = /^\/api\/v1\/orders\/(web-[^/]+)\/cancel$/.exec(url.pathname)?.[1]
+        const guest = protectedCalls.find(call => call.key === id && !!call.session)
+        if (!guest || req.headers['x-guest-order-session'] !== guest.session || req.headers.authorization) return json(404, {})
+        guestCancelCalls++
+        return rejectGuestCancel ? json(409, {}) : json(200, { id, status: 'cancelled' })
+      }
       if (url.pathname.startsWith('/api/v1/payments/')) {
         legacyPaymentCalls++
         return json(200, { status: 'succeeded', client_secret: legacySecret })
@@ -150,6 +159,8 @@ test.beforeEach(() => {
   protectedCalls.length = 0
   protectedStatus = 'new'
   rejectStock = false
+  rejectGuestCancel = false
+  guestCancelCalls = 0
 })
 
 test('on-prem принимает заказ, очищает свою корзину и показывает квитанцию только в исходной вкладке', async ({ page, context, request }) => {
@@ -400,6 +411,47 @@ test.describe('protected on-prem checkout', () => {
     expect(protectedCalls[1].session).toBeUndefined()
     expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([])
   })
+
+  for (const packed of [false, true]) {
+    test(`a guest can request cancellation from the receipt, packed=${packed}`, async ({ page, browser }) => {
+      expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
+      await page.goto(origin + '/checkout')
+      await page.getByRole('radio', { name: 'Самовывоз' }).check()
+      await page.locator('#checkout-name').fill('Учебный гость')
+      await page.locator('#checkout-email').fill('guest@example.test')
+      const created = await createProtectedOrder(page)
+      expect(created.status()).toBe(201)
+      const { id } = await created.json()
+      await expect(page.getByRole('heading', { name: `Заказ №${id} принят` })).toBeVisible()
+
+      const outsider = await browser.newContext()
+      const foreign = await outsider.newPage()
+      await foreign.goto(origin + '/order-status?id=' + id + '&status=new')
+      await expect(foreign.getByText('Заказ недоступен.')).toBeVisible()
+      await expect(foreign.getByRole('button', { name: 'Отменить заказ' })).toHaveCount(0)
+      const cancelPath = origin + '/api/orders/' + id + '/cancel'
+      const cancelHeaders = { 'x-requested-with': 'storefront' }
+      expect((await outsider.request.post(cancelPath, { headers: cancelHeaders })).status()).toBe(404)
+      await outsider.close()
+      expect((await page.request.post(cancelPath)).status()).toBe(403)
+      expect(guestCancelCalls).toBe(0)
+
+      rejectGuestCancel = packed
+      await page.getByRole('button', { name: 'Отменить заказ' }).click()
+      if (packed) {
+        await expect(page.getByText('Этот заказ уже нельзя отменить.')).toBeVisible()
+        await expect(page.getByRole('heading', { name: `Заказ №${id} принят` })).toBeVisible()
+      } else {
+        await expect(page.getByRole('heading', { name: `Заказ №${id} отменён` })).toBeVisible()
+      }
+      await expect(page.getByRole('button', { name: 'Отменить заказ' })).toHaveCount(0)
+      await page.reload()
+      await expect(page.getByRole('heading', { name: `Заказ №${id} ${packed ? 'принят' : 'отменён'}` })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Отменить заказ' })).toHaveCount(0)
+      expect((await page.request.post(cancelPath, { headers: cancelHeaders })).status()).toBe(packed ? 409 : 200)
+      expect(guestCancelCalls).toBe(2)
+    })
+  }
 })
 
 async function createProtectedOrder(page: import('@playwright/test').Page) {
