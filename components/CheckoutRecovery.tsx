@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/router'
-import { getSession } from '../lib/session'
+import { getSession, sessionEventName } from '../lib/session'
 import { orderHistoryLoginHref } from '../lib/buyer-session'
 
 const pendingCheckout = 'storefront:pending-checkout'
@@ -31,7 +31,27 @@ export default function CheckoutRecovery({ orderKey, onRecovered }: {
   const active = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
-  useEffect(() => () => active.current?.abort(), [])
+  const [recoveredId, setRecoveredId] = useState<string>()
+  useEffect(() => {
+    let token = getSession()?.token
+    function reset() {
+      const current = getSession()?.token
+      if (current === token) return
+      token = current
+      active.current?.abort()
+      active.current = null
+      setRecoveredId(undefined)
+      setBusy(false)
+      setNotice('')
+    }
+    window.addEventListener(sessionEventName, reset)
+    window.addEventListener('storage', reset)
+    return () => {
+      active.current?.abort()
+      window.removeEventListener(sessionEventName, reset)
+      window.removeEventListener('storage', reset)
+    }
+  }, [])
 
   async function check() {
     if (active.current) return
@@ -51,9 +71,8 @@ export default function CheckoutRecovery({ orderKey, onRecovered }: {
       if (getSession()?.token !== token || response.status === 404) {
         setNotice('Результат заказа пока недоступен в этом сеансе.')
       } else if (typeof result?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(result.id)) {
-        const path = `/checkout/return?order_id=${encodeURIComponent(result.id)}`
-        if (await router.push(path)) onRecovered()
-        else setNotice('Результат найден. Попробуйте открыть его ещё раз.')
+        // The authorized result identifies the order, but carries no proof of the original cart revision.
+        setRecoveredId(result.id)
       } else {
         setNotice('Не удалось проверить результат. Попробуйте ещё раз.')
       }
@@ -67,12 +86,33 @@ export default function CheckoutRecovery({ orderKey, onRecovered }: {
     }
   }
 
+  async function openOrder() {
+    if (!recoveredId || busy) return
+    setBusy(true)
+    setNotice('')
+    try {
+      if (await router.push(`/checkout/return?order_id=${encodeURIComponent(recoveredId)}`)) {
+        onRecovered()
+        return
+      }
+    } catch {
+      // Keep the accepted result available if navigation fails.
+    }
+    setNotice('Не удалось открыть заказ. Попробуйте ещё раз.')
+    setBusy(false)
+  }
+
   return <section className="sf-container" style={{ paddingBlock: 24 }}>
-    <h1>Проверить отправленный заказ</h1>
-    <p>Ответ об оформлении не получен. Проверьте результат этой отправки.</p>
-    <button type="button" disabled={busy} onClick={() => void check()}>Проверить заказ</button>
+    {recoveredId ? <>
+      <h1>Заказ уже создан</h1>
+      <p role="status">Корзина сохранена. Откройте существующий заказ, чтобы проверить статус или продолжить оплату.</p>
+      <button type="button" disabled={busy} onClick={() => void openOrder()}>Открыть заказ</button>
+    </> : <>
+      <h1>Проверить отправленный заказ</h1>
+      <p>Ответ об оформлении не получен. Проверьте результат этой отправки.</p>
+      <button type="button" disabled={busy} onClick={() => void check()}>Проверить заказ</button>
+      <p><a href={orderHistoryLoginHref('/checkout')}>Войти в свой аккаунт</a></p>
+    </>}
     {notice && <p role="status">{notice}</p>}
-    <p><a href={orderHistoryLoginHref('/checkout')}>Войти в свой аккаунт</a></p>
-    <p><a href="/cart">Вернуться в корзину</a></p>
   </section>
 }

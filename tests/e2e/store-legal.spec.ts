@@ -28,6 +28,7 @@ let confirmedQuote = false
 let priorAgentPurchase = false
 let loseOrderResponse = false
 let committed: { id: string; guest: string } | undefined
+let cartQuantity = 1
 const resultReads: Array<{ key: string | undefined; payload: boolean }> = []
 
 let appearanceStatus = 200
@@ -116,7 +117,15 @@ const core = createServer(async (req, res) => {
     return json(200, { id: 1 })
   }
   if (path === '/api/v1/checkout/providers') return json(200, { payment: null, shipping: [] })
-  if (path === '/api/v1/cart') return json(200, { id: 'synthetic-cart', items: [{ offer_id: 'sample-offer', qty: 1, price: 250 }] })
+  if (path === '/api/v1/cart/items/sample-offer' && req.method === 'PATCH') {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    cartQuantity = JSON.parse(body).qty
+    return json(200, {})
+  }
+  if (path === '/api/v1/cart' && req.method === 'GET') return json(200, {
+    id: 'synthetic-cart', items: [{ offer_id: 'sample-offer', qty: cartQuantity, price: 250 }],
+  })
   if (path === '/api/v1/catalog/products/sample') return json(200, { id: 'sample', title: 'Учебный товар', published_reviews: 'shop' })
   if (path === '/api/v1/catalog/offers') return json(200, [{
     id: 'sample-offer', sku: 'SAMPLE', product_id: 'sample', available_quantity: 3, in_stock: true,
@@ -249,6 +258,7 @@ test.beforeEach(async ({ context }) => {
   priorAgentPurchase = false
   loseOrderResponse = false
   committed = undefined
+  cartQuantity = 1
   resultReads.length = 0
   appearanceStatus = 200
   appearanceData = { version: null, settings: null }
@@ -578,7 +588,7 @@ test('отзыв допуска в Core убирает открытый checkout
   expect(existingCalls.slice(count).filter(call => call.startsWith('POST'))).toEqual([])
 })
 
-test('потерянный ответ заказа восстанавливается чтением с прежней гостевой сессией после отзыва Core', async ({ page, request }) => {
+test('после потери ответа и отзыва Core открывается прежний заказ, корзина из второй вкладки сохранена', async ({ page, request, context }) => {
   loseOrderResponse = true
   await page.goto(shopA + '/checkout')
   await page.locator('#checkout-name').fill('Учебный покупатель')
@@ -588,6 +598,15 @@ test('потерянный ответ заказа восстанавливае�
   await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Проверить отправленный заказ' })).toBeVisible()
   expect(committed?.id).toBeTruthy()
+  const secondTab = await context.newPage()
+  await secondTab.goto(shopA + '/cart')
+  const quantity = secondTab.getByRole('spinbutton', { name: /Количество/ })
+  await expect(quantity).toHaveValue('1')
+  const updated = secondTab.waitForResponse(response => response.request().method() === 'PATCH' &&
+    response.url().endsWith('/api/cart/items/sample-offer'))
+  await quantity.fill('2')
+  expect((await updated).status()).toBe(200)
+  expect(cartQuantity).toBe(2)
   coreCheckoutAllowed = false
   await page.reload()
   await expect(page.locator('#checkout-email')).toHaveCount(0)
@@ -596,10 +615,18 @@ test('потерянный ответ заказа восстанавливае�
     expect((await request.get(origin + '/api/orders/checkout/result', { headers: { 'idempotency-key': key } })).status()).toBe(404)
   }
   await page.getByRole('button', { name: 'Проверить заказ' }).click()
+  await expect(page.getByRole('heading', { name: 'Заказ уже создан' })).toBeVisible()
+  await expect(page.getByRole('status')).toContainText('Корзина сохранена.')
+  await expect(page.getByRole('button', { name: 'Создать заказ', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Вернуться в корзину' })).toHaveCount(0)
+  expect(await page.evaluate(() => sessionStorage.getItem('storefront:pending-checkout'))).toBe(key)
+  await page.getByRole('button', { name: 'Открыть заказ' }).click()
   await expect(page).toHaveURL(shopA + `/checkout/return?order_id=${key}`)
   await expect(page.getByText('Ожидает оплаты', { exact: true })).toBeVisible()
   expect(resultReads).toEqual([{ key, payload: false }])
   expect(existingCalls.slice(count).filter(call => call === 'POST /api/v1/orders')).toHaveLength(1)
+  expect(existingCalls.slice(count)).not.toContain('DELETE /api/v1/cart')
+  expect(cartQuantity).toBe(2)
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('storefront:pending-checkout'))).toBeNull()
 })
 
