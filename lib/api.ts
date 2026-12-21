@@ -352,19 +352,24 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json", 'x-requested-with': 'storefront' }
   const s = getSession()
   if (s?.token) headers['authorization'] = `Bearer ${s.token}`
-  const res = await fetchWithHandling(url.toString(), {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  }, maxRetries);
-  if (!res.ok) {
-    throw new ApiResponseError(res.status);
-  }
-  onResponse?.(res.headers);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
   try {
-    return (await res.json()) as TResponse;
-  } catch {
-    throw new Error('Не удалось прочитать ответ о создании заказа');
+    const res = await fetchWithHandling(url.toString(), {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    }, maxRetries);
+    if (!res.ok) throw new ApiResponseError(res.status);
+    onResponse?.(res.headers);
+    try {
+      return (await res.json()) as TResponse;
+    } catch {
+      throw new Error('Не удалось прочитать ответ о создании заказа');
+    }
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

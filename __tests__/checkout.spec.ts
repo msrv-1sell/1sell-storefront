@@ -25,3 +25,18 @@ it("reports an unreadable order response without exposing its contents", async (
   await expect(createOrder(payload)).rejects.toThrow(/^Не удалось прочитать ответ о создании заказа$/);
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it("stops waiting for an order response without automatically submitting again", async () => {
+  jest.useFakeTimers();
+  try {
+    send.mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('Request aborted')), { once: true });
+    }));
+    const outcome = expect(createOrder(payload)).rejects.toThrow('Request aborted');
+    await jest.advanceTimersByTimeAsync(15_000);
+    await outcome;
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});

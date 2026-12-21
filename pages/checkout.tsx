@@ -193,7 +193,7 @@ function CheckoutForm({
   const orderAttempt = useRef<string | null>(null);
   const submittingOrder = useRef(false);
   const [unconfirmed, setUnconfirmed] = useState<CheckoutSubmission>();
-  const [orderHref, setOrderHref] = useState<string>();
+  const [acceptedOrder, setAcceptedOrder] = useState<{ href: string; cartPreserved: boolean }>();
   const [error, setError] = useState<string | null>(null);
   const [recipientError, setRecipientError] = useState<RecipientField>();
   const [loading, setLoading] = useState(false);
@@ -388,9 +388,10 @@ function CheckoutForm({
     setError((prev) => (prev && prev.toLowerCase().includes('адрес') ? null : prev));
   }, []);
 
-  async function completeOrder({ payload, seller, buyerToken }: CheckoutSubmission) {
+  async function completeOrder({ payload, seller, buyerToken }: CheckoutSubmission, preserveCart = false) {
     let acceptedVersion: string | undefined;
     const order = await createOrder(payload, version => { acceptedVersion = version; });
+    if (preserveCart && order.id !== payload.id) throw new Error('Не удалось подтвердить номер отправленного заказа');
     onAttempt?.();
     orderAttempt.current = null;
     setUnconfirmed(undefined);
@@ -409,12 +410,16 @@ function CheckoutForm({
     } else if (!saas && !buyerToken) {
       saveCheckoutReceipt(order.id, order.total);
     }
+    if (preserveCart) {
+      setAcceptedOrder({ href: target, cartPreserved: true });
+      return;
+    }
     try {
       await clear(payload.items);
     } catch {
       // The order is already saved even if the cart could not be cleared.
     }
-    setOrderHref(target);
+    setAcceptedOrder({ href: target, cartPreserved: false });
     try {
       await router.push(target);
     } catch {
@@ -465,14 +470,14 @@ function CheckoutForm({
   }
 
   async function handleSubmissionFailure(error: unknown, sent?: CheckoutSubmission) {
-    if (sent && error instanceof ApiResponseError && [409, 422].includes(error.status)) {
+    if (saas && sent && error instanceof ApiResponseError && [409, 422].includes(error.status)) {
       setUnconfirmed(undefined);
       delivery.invalidate(shippingQuoteError(error.status));
       await refreshCheckoutProviders();
     } else if (sent) {
-      // Core can replay the committed order with this exact payload even after the quote expires.
+      // Core checks the same key and payload before creating or replaying an order.
       setUnconfirmed(sent);
-      setError("Ответ о создании заказа не получен. Проверьте отправку, чтобы получить результат того же заказа.");
+      setError("Ответ о создании заказа не получен. Проверьте отправку того же заказа. Не оформляйте новый заказ до проверки.");
     } else {
       setError(error instanceof Error ? error.message : String(error));
     }
@@ -488,7 +493,7 @@ function CheckoutForm({
     setLoading(true);
     setError(null);
     try {
-      await completeOrder(unconfirmed);
+      await completeOrder(unconfirmed, !saas);
     } catch (error) {
       await handleSubmissionFailure(error, unconfirmed);
       submittingOrder.current = false;
@@ -499,7 +504,7 @@ function CheckoutForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (submittingOrder.current || unconfirmed || providerRequest.current) return;
+    if (submittingOrder.current || unconfirmed || acceptedOrder || providerRequest.current) return;
     setError(null);
     setRecipientError(undefined);
     if (!termsReady) {
@@ -551,7 +556,7 @@ function CheckoutForm({
     }
     submittingOrder.current = true;
     let orderCreated = false;
-    let sentCarrierOrder: CheckoutSubmission | undefined;
+    let sentOrder: CheckoutSubmission | undefined;
     setLoading(true);
     try {
       // Приводим к контракту Core API: id/status/channel/total/items[{offer_id, qty, price}]
@@ -646,7 +651,7 @@ function CheckoutForm({
         return;
       }
       const attempt = { payload: orderPayload, seller: terms?.seller.name, buyerToken };
-      if (carrier) sentCarrierOrder = attempt;
+      if (carrier) sentOrder = attempt;
       onAttempt?.(orderPayload.id);
       try {
         await completeOrder(attempt);
@@ -662,11 +667,14 @@ function CheckoutForm({
             return;
           }
         }
+        if (!saas && (!(error instanceof ApiResponseError) || error.status >= 500 || error.status === 408)) {
+          sentOrder = attempt;
+        }
         throw error;
       }
       orderCreated = true;
     } catch (error) {
-      await handleSubmissionFailure(error, sentCarrierOrder);
+      await handleSubmissionFailure(error, sentOrder);
     } finally {
       if (!orderCreated) submittingOrder.current = false;
       setLoading(false);
@@ -721,6 +729,14 @@ function CheckoutForm({
     selectedAddressSuggestion,
     useAutocomplete,
   ]);
+
+  if (acceptedOrder?.cartPreserved) {
+    return <><Header sticky={false} /><main className="sf-container" style={{ paddingBlock: 24 }}>
+      <h1>Заказ уже создан</h1>
+      <p>Корзина сохранена. Откройте квитанцию существующего заказа.</p>
+      <a href={acceptedOrder.href}>Открыть заказ</a>
+    </main></>;
+  }
 
   return (
     <>
@@ -1083,8 +1099,8 @@ function CheckoutForm({
           </div>
         )}
         <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-          {orderHref
-            ? <a href={orderHref}>Открыть заказ</a>
+          {acceptedOrder
+            ? <a href={acceptedOrder.href}>Открыть заказ</a>
             : unconfirmed
             ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
             : <button type="submit" disabled={loading || checkingProviders || !canAct || !termsReady ||

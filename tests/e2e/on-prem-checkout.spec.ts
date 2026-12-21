@@ -8,6 +8,8 @@ const origin = 'http://127.0.0.1:3411'
 const offer = { offer_id: 'sample-offer', title: 'Учебный товар', qty: 1, price: 250 }
 const carts = new Map<string, { id: string; items: typeof offer[]; version: number }>()
 let orderId: string | undefined
+let acceptedPayload: unknown
+const checkoutKeys: string[] = []
 let orderReads = 0
 let legacyPaymentCalls = 0
 let storefront: ChildProcess
@@ -58,10 +60,17 @@ const core = createServer(async (req, res) => {
       return json(req.method === 'POST' ? 201 : 200, { id: cart.id, items: cart.items, total: cart.items.length * offer.price })
     }
     case '/api/v1/orders': {
-      if (req.method !== 'POST' || orderId) return json(409, {})
+      if (req.method !== 'POST') return json(405, {})
       const order = await body()
       if (order.items?.[0]?.offer_id !== offer.offer_id || order.sale_terms_acceptance) return json(422, {})
-      orderId = order.id
+      const key = req.headers['idempotency-key']
+      if (typeof key !== 'string' || key !== order.id) return json(422, {})
+      checkoutKeys.push(key)
+      if (orderId && (order.id !== orderId || JSON.stringify(order) !== JSON.stringify(acceptedPayload))) return json(409, {})
+      if (!orderId) {
+        orderId = order.id
+        acceptedPayload = order
+      }
       return json(201, { id: orderId, status: 'new', total: offer.price, client_secret: legacySecret })
     }
     default:
@@ -106,6 +115,13 @@ test.afterAll(async () => {
     await exited
   }
   await new Promise<void>(resolve => core.close(() => resolve()))
+})
+
+test.beforeEach(() => {
+  orderId = undefined
+  acceptedPayload = undefined
+  orderReads = 0
+  checkoutKeys.length = 0
 })
 
 test('on-prem принимает заказ, очищает свою корзину и показывает квитанцию только в исходной вкладке', async ({ page, context, request }) => {
@@ -203,6 +219,35 @@ test('on-prem ignores forged payment flags, retires debug routes and trusts only
   await expect(page.getByText('Заказ недоступен.')).toBeVisible()
   await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
   await expect(page.locator('body')).not.toContainText(legacySecret)
+})
+
+test('on-prem replays the original order key and payload after a committed response is lost', async ({ page }) => {
+  expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
+  await page.goto(origin + '/checkout')
+  await page.locator('#checkout-name').fill('Учебный Покупатель')
+  await page.locator('#checkout-email').fill('buyer@example.test')
+  for (const [field, value] of [['Строка адреса', 'Учебная улица, 1'], ['Город', 'Тестоград'], ['Индекс', '000000'], ['Страна', 'RU']]) {
+    await page.getByPlaceholder(field, { exact: true }).fill(value)
+  }
+  await page.route(origin + '/api/orders', async route => {
+    const accepted = await route.fetch()
+    expect(accepted.status()).toBe(201)
+    await route.abort()
+  }, { times: 1 })
+  await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Не оформляйте новый заказ до проверки.')
+  await expect(page.getByRole('button', { name: 'Создать заказ', exact: true })).toHaveCount(0)
+  const firstKey = orderId
+  expect(checkoutKeys).toEqual([firstKey])
+
+  await page.getByRole('button', { name: 'Проверить отправку заказа' }).click()
+  await expect(page.getByRole('heading', { name: 'Заказ уже создан' })).toBeVisible()
+  await expect(page.getByText(/^Корзина сохранена/)).toBeVisible()
+  expect(checkoutKeys).toEqual([firstKey, firstKey])
+  expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([offer])
+  await page.getByRole('link', { name: 'Открыть заказ' }).click()
+  await expect(page.getByRole('heading', { name: `Заказ №${firstKey} принят` })).toBeVisible()
+  await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
 })
 
 test('order lookup and a long receipt fit narrow and wide screens in both languages', async ({ page }) => {
