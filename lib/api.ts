@@ -2,7 +2,7 @@ import { readAcceptedSaleTermsVersion } from "./sale-terms";
 import { withRetry } from './retry-utils';
 import { z } from "zod";
 import fetch from "cross-fetch";
-import { getSession, setSession } from './session'
+import { getSession, refreshSession } from './session'
 import { paymentSettingsConflict } from './on-prem-payment'
 
 import { readProductReviews, type ReviewsResponse } from './product-reviews';
@@ -17,7 +17,8 @@ export const orderSchema = z
   .object({
     id: z.string(),
     status: z.string().optional(),
-    total: z.number().optional(),
+    total: z.number().nullish(),
+    currency: z.string().nullish(),
   })
   .passthrough();
 
@@ -93,8 +94,6 @@ async function getJson<T>(path: string, params: Record<string, string | undefine
     if (v != null && v !== "") url.searchParams.set(k, v);
   }
   const headers: Record<string, string> = { accept: 'application/json', 'x-requested-with': 'storefront' }
-  const s = getSession()
-  if (s?.token) headers['authorization'] = `Bearer ${s.token}`
   const res = await fetchWithHandling(url.toString(), { headers, ...(fresh && { cache: 'no-store' }) });
   if (!res.ok) {
     throw new Error(`Request failed ${res.status}`);
@@ -340,20 +339,20 @@ export async function getProductReviews(productId: string, cursor?: string): Pro
 
 export class ApiResponseError extends Error {
   constructor(public readonly status: number, public readonly code?:
-    'insufficient_stock' | 'manual_payment_settings_changed' | 'manual_payment_method_unavailable') {
+    'insufficient_stock' | 'manual_payment_settings_changed' | 'manual_payment_method_unavailable' | 'buyer_session_changed') {
     super(`Request failed ${status}`);
   }
 }
 
 async function postJson<TRequest extends Record<string, unknown>, TResponse>(
-  path: string, body: TRequest, onResponse?: (headers: Headers) => void, checkout?: { buyerToken: string | null },
+  path: string, body: TRequest, onResponse?: (headers: Headers) => void, checkout?: { buyerRevision: string | null; legacyBinding?: boolean },
 ): Promise<TResponse> {
   const isBrowser = typeof window !== "undefined";
   const serverPath = path.replace(/^\//, "");
   const url = isBrowser ? new URL(`/api${path}`, window.location.origin) : new URL(serverPath, BASE_URL);
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json", 'x-requested-with': 'storefront' }
-  const buyerToken = checkout ? checkout.buyerToken : getSession()?.token;
-  if (buyerToken) headers.authorization = `Bearer ${buyerToken}`;
+  if (checkout?.legacyBinding) headers['x-storefront-legacy-binding'] = '1';
+  if (isBrowser) headers['x-storefront-buyer'] = (checkout ? checkout.buyerRevision : getSession()?.revision) ?? 'guest';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   try {
@@ -362,13 +361,15 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(
       headers,
       body: JSON.stringify(body),
       signal: controller.signal,
+      cache: 'no-store' as const,
+      redirect: 'error' as const,
     };
     const res = checkout ? await fetch(url.toString(), request) : await fetchWithHandling(url.toString(), request, 0);
     if (!res.ok) {
       if (checkout && [409, 422].includes(res.status)) {
         const data = await res.json().catch(() => null);
         const code: unknown = data?.error;
-        if (code === 'insufficient_stock' || paymentSettingsConflict(code)) throw new ApiResponseError(res.status, code);
+        if (code === 'insufficient_stock' || code === 'buyer_session_changed' || paymentSettingsConflict(code)) throw new ApiResponseError(res.status, code);
       }
       throw new ApiResponseError(res.status);
     }
@@ -385,7 +386,7 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(
 
 export async function createOrder(
   payload: { items: Array<Record<string, unknown>> }, onAcceptedVersion?: (version: string) => void,
-  checkout?: { buyerToken: string | null },
+  checkout?: { buyerRevision: string | null; legacyBinding?: boolean },
 ): Promise<Order> {
   let acceptedVersion: string | undefined;
   const data = await postJson<Parameters<typeof createOrder>[0], unknown>("/orders", payload, headers => {
@@ -407,9 +408,8 @@ export async function listOrdersDelta(params: { updated_since?: string; status?:
     if (v != null && v !== "") url.searchParams.set(k, String(v));
   }
   const headers: Record<string, string> = { accept: 'application/json', 'x-requested-with': 'storefront' }
-  const s = getSession()
-  if (s?.token) headers['authorization'] = `Bearer ${s.token}`
-  const res = await fetchWithHandling(url.toString(), { headers });
+  if (isBrowser) headers['x-storefront-buyer'] = getSession()?.revision ?? 'guest';
+  const res = await fetchWithHandling(url.toString(), { headers, cache: 'no-store', redirect: 'error' });
   if (!res.ok) throw new Error(`Request failed ${res.status}`);
   const nextUpdated = res.headers.get("x-next-updated-since");
   const data = (await res.json()) as unknown;
@@ -423,7 +423,7 @@ async function fetchWithHandling(input: RequestInfo, init?: RequestInit, maxRetr
   while (true) {
     const res = await fetch(input, init);
     if (res.status === 401) {
-      setSession(null);
+      void refreshSession(true);
       if (typeof window !== 'undefined') window.location.assign('/account');
       return res;
     }

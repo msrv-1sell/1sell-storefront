@@ -1,3 +1,4 @@
+import { buyerRevision, setBuyerCookie } from './buyer-fixture'
 import { expect, test } from '@playwright/test'
 
 const email = 'buyer@example.test'
@@ -21,6 +22,14 @@ for (const { flow, cookie, items } of cases) {
       if (pathname.startsWith('/api/cart') && request.method() !== 'GET') cartWrites.push(pathname)
     })
     await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
+    const profile = { email, revision: buyerRevision }
+    const token = 'synthetic-buyer-token'
+    await page.route('**/api/auth/session', async route => {
+      const active = (await route.request().allHeaders()).cookie?.includes('__Host-sf_buyer=' + token + '~' + buyerRevision)
+      return route.fulfill({ json: { session: active ? profile : null } })
+    })
+    const sessionCookie = '__Host-sf_buyer=' + token + '~' + buyerRevision + '; Path=/; Secure; HttpOnly; SameSite=Lax'
+
     await page.route('**/api/cart', async route => {
       const headers = await route.request().allHeaders()
       expect(headers.authorization).toBeUndefined()
@@ -33,10 +42,10 @@ for (const { flow, cookie, items } of cases) {
     }))
     await page.route('**/api/auth/password', route => {
       expect(route.request().postDataJSON().action).toBe(flow === 'register' ? 'register' : 'login')
-      return route.fulfill({ json: { access_token: 'synthetic-buyer-token' } })
+      return route.fulfill({ json: { session: profile }, headers: { 'set-cookie': sessionCookie } })
     })
     await page.route('**/api/auth/otp/send', route => route.fulfill({ json: { ok: true } }))
-    await page.route('**/api/auth/otp/verify', route => route.fulfill({ json: { token: 'synthetic-buyer-token' } }))
+    await page.route('**/api/auth/otp/verify', route => route.fulfill({ json: { session: profile }, headers: { 'set-cookie': sessionCookie } }))
 
     const checkCart = async () => {
       if (items.length) {
@@ -51,6 +60,10 @@ for (const { flow, cookie, items } of cases) {
     await checkCart()
     if (flow === 'oauth-return') {
       await page.goto('/account?' + new URLSearchParams({ oauth_provider: 'google', oauth_email: email }))
+      await expect(page.getByText(`Вы вошли как: ${email}`)).toHaveCount(0)
+      await expect(page).not.toHaveURL(/oauth_email/)
+      await setBuyerCookie(page, baseURL!, token)
+      await page.reload()
     } else {
       await page.getByRole('link', { name: 'Войти', exact: true }).click()
       await expect(page.getByRole('link', { name: 'Политика обработки персональных данных' })).toHaveCount(0)
@@ -70,6 +83,8 @@ for (const { flow, cookie, items } of cases) {
     await page.goto('/cart')
     await expect.poll(() => reads.length).toBeGreaterThan(beforeReload)
     await checkCart()
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(email)
+    expect(await page.evaluate(() => document.cookie)).not.toContain(token)
     expect(reads.every(result => result === 'session')).toBe(true)
     expect(cartWrites).toEqual([])
     expect((await context.cookies()).find(c => c.name === cookie)).toMatchObject({ value: cookieValue, httpOnly: true })

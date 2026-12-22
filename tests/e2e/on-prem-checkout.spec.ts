@@ -1,3 +1,4 @@
+import { setBuyerCookie } from './buyer-fixture'
 import { expect, test } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -9,6 +10,8 @@ const offer = { offer_id: 'sample-offer', title: 'Учебный товар', qt
 const carts = new Map<string, { id: string; items: typeof offer[]; version: number }>()
 let orderId: string | undefined
 let acceptedPayload: unknown
+let legacyBindingSupported = true
+let legacyGuest: string | undefined
 const checkoutKeys: string[] = []
 let orderReads = 0
 let legacyPaymentCalls = 0
@@ -86,6 +89,14 @@ const core = createServer(async (req, res) => {
       acceptedCalls.set(call.key, call)
       return json(201, { id: payload.id, status: protectedStatus, channel: 'web', total: 250, manual_payment: paymentFor(call) })
     }
+    case '/api/v1/auth/me': {
+      const token = req.headers.authorization?.slice(7)
+      const emails: Record<string, string> = {
+        'synthetic-order-owner': 'owner@example.test', 'valid-protected-buyer': 'buyer@example.test',
+        'another-buyer': 'other@example.test', 'different-buyer': 'other@example.test',
+      }
+      return token && emails[token] ? json(200, { email: emails[token] }) : json(401, {})
+    }
     case '/api/v1/meta/appearance': return json(200, { version: null, settings: null })
     case '/api/v1/meta/sale-terms': return json(200, { tenant_id: 'default', version: null, document_url: null })
     case '/api/v1/meta/address-config': return json(200, { enabled: false })
@@ -123,16 +134,30 @@ const core = createServer(async (req, res) => {
       const order = await body()
       if (order.items?.[0]?.offer_id !== offer.offer_id || order.sale_terms_acceptance) return json(422, {})
       const key = req.headers['idempotency-key']
-      if (typeof key !== 'string' || key !== order.id) return json(422, {})
+      const receivedGuest = req.headers['x-guest-order-session']
+      const bound = legacyBindingSupported && typeof receivedGuest === 'string' && !order.id
+      if (typeof key !== 'string' || (!bound && key !== order.id)) return json(422, {})
       checkoutKeys.push(key)
-      if (orderId && (order.id !== orderId || JSON.stringify(order) !== JSON.stringify(acceptedPayload))) return json(409, {})
+      if (orderId && (JSON.stringify(order) !== JSON.stringify(acceptedPayload) || legacyGuest !== (bound ? receivedGuest : undefined))) return json(409, {})
       if (!orderId) {
-        orderId = order.id
+        orderId = bound ? 'order-000000000001' : order.id
         acceptedPayload = order
+        legacyGuest = bound ? receivedGuest : undefined
       }
+      if (legacyGuest) res.setHeader('X-Guest-Order-Session', legacyGuest)
       return json(201, { id: orderId, status: 'new', total: offer.price, client_secret: legacySecret })
     }
     default:
+      const guestRead = /^\/internal\/on-prem\/orders\/([^/]+)\/checkout-result$/.exec(url.pathname)
+      if (guestRead && legacyBindingSupported) {
+        const id = guestRead[1]
+        const guest = req.headers['x-guest-order-session']
+        const managed = acceptedCalls.get(id)
+        if (!req.headers.authorization && guest && ((id === orderId && guest === legacyGuest) || guest === managed?.session)) {
+          return json(200, { id, status: 'new', total: 250, currency: null, can_cancel: false })
+        }
+        return json(404, { error: { code: 'checkout_result_not_found' } })
+      }
       if (url.pathname.startsWith('/internal/on-prem/orders/')) {
         const id = /^\/internal\/on-prem\/orders\/(web-[^/]+)\/manual-payment$/.exec(url.pathname)?.[1]
         const order = id && acceptedCalls.get(id)
@@ -211,6 +236,8 @@ test.afterAll(async () => {
 
 test.beforeEach(() => {
   orderId = undefined
+  legacyGuest = undefined
+  legacyBindingSupported = true
   acceptedPayload = undefined
   orderReads = 0
   checkoutKeys.length = 0
@@ -227,7 +254,7 @@ test.beforeEach(() => {
   acceptedCalls.clear()
 })
 
-test('on-prem принимает заказ, очищает свою корзину и показывает квитанцию только в исходной вкладке', async ({ page, context, request }) => {
+test('on-prem принимает заказ, очищает свою корзину и восстанавливает квитанцию только в исходном браузере', async ({ page, context, request }) => {
   const createdCart = await page.request.post(origin + '/api/cart/items', { data: offer })
   expect(createdCart.status()).toBe(201)
   expect((await context.cookies(origin)).find(cookie => cookie.name === 'guest_token')?.httpOnly).toBe(true)
@@ -268,9 +295,9 @@ test('on-prem принимает заказ, очищает свою корзи�
   await expect(page).toHaveURL(/\/order-status\?id=/)
   const accepted = page.getByRole('heading', { name: `Заказ №${orderId} принят`, exact: true })
   await expect(accepted).toHaveText(`Заказ №${orderId} принят`)
-  await expect(page.getByText(/^Сумма 250,00\s₽$/)).toBeVisible()
+  await expect(page.getByText(/^Сумма: 250$/)).toBeVisible()
   await expect(page.getByText(/Ошибка при очистке корзины|Заказ недоступен|Принята версия условий|Заказ оплачен/)).toHaveCount(0)
-  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('checkout:on-prem:receipt')!))).toEqual({ id: orderId, total: 250 })
+  expect(await page.evaluate(() => sessionStorage.getItem('checkout:on-prem:receipt'))).toBeNull()
   const receiptUrl = page.url()
   await page.reload()
   await page.getByRole('button', { name: 'Проверить', exact: true }).click()
@@ -279,10 +306,9 @@ test('on-prem принимает заказ, очищает свою корзи�
 
   const otherTab = await context.newPage()
   await otherTab.goto(receiptUrl)
-  await expect(otherTab.getByText('Заказ недоступен.')).toBeVisible()
-  await expect(otherTab.getByRole('heading', { name: /принят/ })).toHaveCount(0)
-  expect((await request.get(origin + '/api/orders/' + orderId)).status()).toBe(401)
-  expect(orderReads).toBe(1)
+  await expect(otherTab.getByRole('heading', { name: /принят/ })).toBeVisible()
+  expect((await request.get(origin + '/api/orders/' + orderId)).status()).toBe(404)
+  expect(orderReads).toBe(0)
 })
 
 test('on-prem ignores forged payment flags, retires debug routes and trusts only a matching buyer order', async ({ page, request }) => {
@@ -306,16 +332,14 @@ test('on-prem ignores forged payment flags, retires debug routes and trusts only
   await expect(page.getByText('Заказ недоступен.')).toBeVisible()
   await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
 
-  await page.evaluate(() => localStorage.setItem('sf_session_v1', JSON.stringify({
-    email: 'owner@example.test', token: 'synthetic-order-owner',
-  })))
+  await setBuyerCookie(page, origin, 'synthetic-order-owner')
   await page.reload()
   await expect(page.getByText('Оплата подтверждена', { exact: true })).toBeVisible()
   const lookup = page.getByRole('textbox', { name: 'ID заказа' })
   await lookup.fill(unpaidOrder)
   await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
   await page.getByRole('button', { name: 'Проверить', exact: true }).click()
-  await expect(page.getByText('#' + unpaidOrder)).toBeVisible()
+  await expect(page.getByRole('heading', { name: new RegExp(unpaidOrder) })).toBeVisible()
   await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
   await lookup.fill('foreign-order')
   await page.getByRole('button', { name: 'Проверить', exact: true }).click()
@@ -340,7 +364,7 @@ test('on-prem replays the original order key and payload after a committed respo
   await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
   await expect(page.locator('.checkout').getByRole('alert')).toContainText('Не оформляйте новый заказ до проверки.')
   await expect(page.getByRole('button', { name: 'Создать заказ', exact: true })).toHaveCount(0)
-  const firstKey = orderId
+  const firstKey = checkoutKeys[0]
   expect(checkoutKeys).toEqual([firstKey])
 
   await page.getByRole('button', { name: 'Проверить отправку заказа' }).click()
@@ -349,15 +373,15 @@ test('on-prem replays the original order key and payload after a committed respo
   expect(checkoutKeys).toEqual([firstKey, firstKey])
   expect((await (await page.request.get(origin + '/api/cart')).json()).items).toEqual([offer])
   await page.getByRole('link', { name: 'Открыть заказ' }).click()
-  await expect(page.getByRole('heading', { name: `Заказ №${firstKey} принят` })).toBeVisible()
+  await expect(page.getByRole('heading', { name: `Заказ №${orderId} принят` })).toBeVisible()
   await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
 })
 
 test('order lookup and a long receipt fit narrow and wide screens in both languages', async ({ page }) => {
   const id = 'a'.repeat(64)
-  await page.addInitScript(order => {
-    sessionStorage.setItem('checkout:on-prem:receipt', JSON.stringify(order))
-  }, { id, total: 250 })
+  await page.route(origin + '/api/orders/' + id, route => route.fulfill({
+    json: { id, status: 'new', total: 250, currency: 'RUB', can_cancel: false },
+  }))
   await page.goto(origin + '/order-status?id=' + id)
 
   for (const lang of ['ru', 'en']) {
@@ -432,24 +456,18 @@ test.describe('protected on-prem checkout', () => {
 
   test('manual address and pickup use the same buyer, stock rejection preserves the cart', async ({ page }) => {
     expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
-    await page.addInitScript(() => localStorage.setItem('sf_session_v1', JSON.stringify({
-      token: 'valid-protected-buyer', email: 'buyer@example.test',
-    })))
+    await setBuyerCookie(page, origin, 'valid-protected-buyer')
     await page.goto(origin + '/checkout')
     await page.locator('#checkout-name').fill('Учебный Покупатель')
     for (const [field, value] of [['Строка адреса', 'Учебная улица, 2'], ['Город', 'Тестоград'], ['Индекс', '000000'], ['Страна', 'RU']]) {
       await page.getByPlaceholder(field, { exact: true }).fill(value)
     }
 
-    await page.evaluate(() => localStorage.setItem('sf_session_v1', JSON.stringify({
-      token: 'another-buyer', email: 'other@example.test',
-    })))
+    await setBuyerCookie(page, origin, 'another-buyer', 's'.repeat(22))
     await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
     await expect(page.locator('.checkout').getByRole('alert')).toContainText('Сессия изменилась')
     expect(protectedCalls).toHaveLength(0)
-    await page.evaluate(() => localStorage.setItem('sf_session_v1', JSON.stringify({
-      token: 'valid-protected-buyer', email: 'buyer@example.test',
-    })))
+    await setBuyerCookie(page, origin, 'valid-protected-buyer')
 
     rejectStock = true
     await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
@@ -546,9 +564,7 @@ test.describe('protected on-prem checkout', () => {
   }
 
   test('an authenticated order card shows its current payment details and drops them after a buyer change', async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem('sf_session_v1', JSON.stringify({
-      token: 'valid-protected-buyer', email: 'buyer@example.test',
-    })))
+    await setBuyerCookie(page, origin, 'valid-protected-buyer')
     allowTransfer = true
     expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
     await page.goto(origin + '/checkout')
@@ -560,10 +576,8 @@ test.describe('protected on-prem checkout', () => {
     const { id } = await response.json()
     await page.goto(origin + '/orders/' + id)
     await expect(page.getByText(instructions)).toBeVisible()
-    await page.evaluate(() => {
-      localStorage.setItem('sf_session_v1', JSON.stringify({ token: 'different-buyer' }))
-      dispatchEvent(new StorageEvent('storage', { key: 'sf_session_v1' }))
-    })
+    await setBuyerCookie(page, origin, 'different-buyer', 's'.repeat(22))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await expect(page.getByText(instructions)).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Заказ #' + id })).toHaveCount(0)
   })
@@ -615,3 +629,28 @@ async function createProtectedOrder(page: import('@playwright/test').Page) {
   await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
   return response
 }
+
+test('older Core leaves only the live receipt and a lost response cannot be resubmitted', async ({ page }) => {
+  legacyBindingSupported = false
+  expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
+  await page.goto(origin + '/checkout')
+  await page.getByLabel('Имя', { exact: true }).fill('Синтетический покупатель')
+  await page.getByLabel('Email', { exact: true }).fill('buyer@example.test')
+  for (const [field, value] of [['Строка адреса', 'Учебная улица, 1'], ['Город', 'Тестоград'], ['Индекс', '000000'], ['Страна', 'RU']]) {
+    await page.getByPlaceholder(field, { exact: true }).fill(value)
+  }
+  await page.route(origin + '/api/orders', async route => {
+    const accepted = await route.fetch()
+    expect(accepted.status()).toBe(201)
+    expect(await accepted.text()).not.toContain(legacySecret)
+    await route.abort()
+  }, { times: 1 })
+  await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+  await expect(page.getByText(/Не оформляйте новый заказ до проверки/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Проверить отправку заказа' })).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Проверьте отправленный заказ' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Создать заказ' })).toHaveCount(0)
+  expect(checkoutKeys).toHaveLength(1)
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toMatch(/buyer@example|Учебная|order_id|price|total/)
+})

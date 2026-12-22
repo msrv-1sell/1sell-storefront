@@ -14,14 +14,10 @@ export type Address = {
 };
 export type PaymentMethod = { id: string; type: 'card'; last4: string; isDefault?: boolean };
 
-const KEY = 'sf_account_v1';
 type State = { addresses: Address[]; methods: PaymentMethod[] };
 
-function read(): State {
-  if (typeof window === 'undefined') return { addresses: [], methods: [] };
-  try { return JSON.parse(localStorage.getItem(KEY) || '{}') as State } catch { return { addresses: [], methods: [] }; }
-}
-function write(s: State) { if (typeof window !== 'undefined') localStorage.setItem(KEY, JSON.stringify(s)); }
+function read(): State { return { addresses: [], methods: [] }; }
+function write(_state: State) { /* Legacy route has no persistence. */ }
 
 export function listAddresses(): Address[] { return (read().addresses || []).slice(); }
 export function listMethods(): PaymentMethod[] { return (read().methods || []).slice(); }

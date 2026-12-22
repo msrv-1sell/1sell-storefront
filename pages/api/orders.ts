@@ -1,3 +1,4 @@
+import { legacyBindingHeader, legacyCheckoutBindingAvailable } from '../../lib/server/on-prem-guest-result'
 import { sendProxyResponse } from '../../lib/server/proxy-response'
 import { onPremCheckoutConnection, submitOnPremCheckout } from '../../lib/server/on-prem-checkout'
 import { guestOrderSessionHeader, readGuestOrderSession, saveGuestOrderSession, validOrderId } from '../../lib/server/guest-order-session'
@@ -7,6 +8,10 @@ import { legalMode } from "../../lib/server/store-legal";
 
 export default withStore(async (req, res, store) => {
   const onPremCheckout = onPremCheckoutConnection(store);
+  const legacyBinding = req.headers[legacyBindingHeader] === '1';
+  if (legacyBinding && (store.hostname || onPremCheckout !== undefined || req.method !== 'POST')) {
+    return res.status(409).json({ error: 'order_checkout_changed' });
+  }
   if (onPremCheckout !== undefined) {
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
@@ -19,7 +24,7 @@ export default withStore(async (req, res, store) => {
   if (req.method === "POST" && legalMode() !== "pilot" && !policy?.terms) {
     return res.status(403).json({ error: "store_legal_unavailable" });
   }
-  const base = store.coreBase(policy?.required ? "http://localhost:8080/api/v1/" : "http://localhost:8080/");
+  const base = store.coreBase(policy?.required || legacyBinding ? "http://localhost:8080/api/v1/" : "http://localhost:8080/", !legacyBinding);
   const coreBase = base.endsWith("/") ? base : base + "/";
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
   if (store.hostname && req.headers.authorization) headers.authorization = req.headers.authorization;
@@ -32,7 +37,19 @@ export default withStore(async (req, res, store) => {
     if (typeof order.id === "string" && order.id && order.id.length <= 64) {
       headers["idempotency-key"] = order.id;
     }
-    if (store.hostname && !req.headers.authorization && validOrderId(order.id)) {
+    if (legacyBinding) {
+      if (req.headers['x-requested-with'] !== 'storefront') return res.status(403).end();
+      if (!(await legacyCheckoutBindingAvailable(store, order.id))) {
+        return res.status(409).json({ error: 'order_checkout_changed' });
+      }
+      const { id, ...generated } = body;
+      body = generated;
+      if (req.headers.authorization) headers.authorization = req.headers.authorization;
+      else if (!readGuestOrderSession(req, store, id)) {
+        return res.status(403).json({ error: 'order_guest_session_required' });
+      }
+    }
+    if ((store.hostname || legacyBinding) && !req.headers.authorization && validOrderId(order.id)) {
       const session = readGuestOrderSession(req, store, order.id);
       if (session) headers[guestOrderSessionHeader] = session;
     }
@@ -58,7 +75,7 @@ export default withStore(async (req, res, store) => {
   try {
     const url = new URL("orders", coreBase);
     const upstream = await store.fetchCore(url.toString(), {
-      method: req.method,
+      method: req.method, cache: 'no-store', redirect: 'error',
       headers,
       body: req.method === "POST" ? JSON.stringify(body || {}) : undefined,
     });
@@ -67,19 +84,22 @@ export default withStore(async (req, res, store) => {
     }
     const text = await upstream.text();
     if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
-    res.status(upstream.status);
-    res.setHeader("content-type", upstream.headers.get("content-type") || "application/json");
-    if (upstream.ok && store.hostname && req.method === "POST") {
-      const createdId: unknown = JSON.parse(text).id;
-      if (validOrderId(createdId)) {
+    if (req.method === 'POST' && upstream.ok) {
+      const { id, status, channel, total, currency, created_at } = JSON.parse(text);
+      if (!validOrderId(id)) return res.status(502).json({ error: 'order_create_unavailable' });
+      if (store.hostname || legacyBinding) {
         const guestSession = upstream.headers.get(guestOrderSessionHeader);
-        if (req.headers.authorization) {
-          saveGuestOrderSession(res, store, createdId, null);
-        } else if (guestSession) {
-          saveGuestOrderSession(res, store, createdId, guestSession);
+        if (req.headers.authorization) saveGuestOrderSession(res, store, id, null);
+        else if (guestSession && (!legacyBinding || guestSession === headers[guestOrderSessionHeader])) {
+          saveGuestOrderSession(res, store, id, guestSession);
         }
       }
+      const acceptedVersion = upstream.headers.get('X-Sale-Terms-Version');
+      if (acceptedVersion) res.setHeader('X-Sale-Terms-Version', acceptedVersion);
+      return res.status(upstream.status).json({ id, status, channel, total, currency, created_at });
     }
+    res.status(upstream.status);
+    res.setHeader("content-type", upstream.headers.get("content-type") || "application/json");
     const acceptedVersion = upstream.headers.get("X-Sale-Terms-Version");
     if (upstream.ok && acceptedVersion) res.setHeader("X-Sale-Terms-Version", acceptedVersion);
     const watermark = upstream.headers.get("x-next-updated-since");
@@ -90,4 +110,4 @@ export default withStore(async (req, res, store) => {
     if (containsRecipientData) return res.status(502).json({ error: "order_create_unavailable" });
     res.status(502).json({ error: 'upstream_failed' });
   }
-})
+}, { buyerSession: true })

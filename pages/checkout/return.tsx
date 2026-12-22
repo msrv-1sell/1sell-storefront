@@ -3,8 +3,6 @@ import { storeCheckoutProviders } from '../../lib/server/checkout-providers'
 import { createStoreApi } from '../../lib/server/store-api'
 import { resolveStoreWithCore } from '../../lib/server/store-domain'
 import OrderPayment from '../../components/OrderPayment'
-import { readStoredSaleTermsReceipt, type SaleTermsReceipt } from '../../lib/sale-terms'
-import { useEffect, useState } from 'react'
 import Header from '../../components/Header'
 import { validOrderId } from '../../lib/server/guest-order-session'
 import { legalMode } from '../../lib/server/store-legal'
@@ -35,16 +33,12 @@ export default function CheckoutReturn({ orderId, testPayment, canSignInForOrder
 function StorefrontOrderStatus({ orderId: id, testPayment, canSignInForOrders }: Props) {
   const { lang } = useI18n()
   const labels = copy[lang]
-  const [receipt, setReceipt] = useState<SaleTermsReceipt>()
-  useEffect(() => {
-    if (id) setReceipt(readStoredSaleTermsReceipt(id))
-  }, [id])
   return (
     <>
       <Header />
       <main style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
         <h1>{labels.title}</h1>
-        {id ? <OrderPayment orderId={id} showSaleTermsVersion saleTermsReceipt={receipt} allowCancel testPayment={testPayment}
+        {id ? <OrderPayment orderId={id} showSaleTermsVersion allowCancel testPayment={testPayment}
           signInHref={canSignInForOrders ? orderHistoryLoginHref() : undefined} /> : <p>{labels.missing}</p>}
       </main>
     </>

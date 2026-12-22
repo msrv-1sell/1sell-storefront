@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useId, useMemo, useRef } from 'react'
 import { useToast, type Toast } from '../lib/toast'
-import { setSession, Session } from '../lib/session'
+import { readBuyerProfile, setSession, Session } from '../lib/session'
 import { loginWithOtp, OtpLoginError } from '../lib/otp'
 import { useI18n } from '../lib/i18n'
 import { buyerLoginCopy } from './buyer-login-copy'
@@ -161,7 +161,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
     try {
       const response = await fetch('/api/auth/password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-requested-with': 'storefront' },
         body: JSON.stringify({ 
           email, 
           password, 
@@ -172,14 +172,10 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
       const data = await response.json()
 
       if (response.ok) {
-        if (!data || typeof data !== 'object' || typeof (data as any).access_token !== 'string') {
+        const session = readBuyerProfile(data?.session)
+        if (!session) {
           notify('error', 'sessionUnavailable')
           return
-        }
-
-        const session: Session = {
-          email,
-          token: (data as any).access_token,
         }
         setSession(session)
         onLogin(session)
@@ -216,7 +212,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
     try {
       const response = await fetch('/api/auth/password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-requested-with': 'storefront' },
         body: JSON.stringify({ 
           email, 
           password, 
@@ -246,14 +242,10 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
           return
         }
 
-        if (!data || typeof data !== 'object' || typeof (data as any).access_token !== 'string') {
+        const session = readBuyerProfile(data?.session)
+        if (!session) {
           notify('error', 'sessionUnavailable')
           return
-        }
-
-        const session: Session = { 
-          email, 
-          token: (data as any).access_token 
         }
         setSession(session)
         onLogin(session)
@@ -279,7 +271,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
     try {
       const response = await fetch('/api/auth/reset/request', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-requested-with': 'storefront' },
         body: JSON.stringify({ email })
       })
 
@@ -321,7 +313,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
     try {
       const response = await fetch('/api/auth/reset/confirm', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-requested-with': 'storefront' },
         body: JSON.stringify({ email, code: resetCode.trim(), new_password: newPassword })
       })
 
@@ -377,7 +369,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLogin, onClose, orderHistoryOnl
   }
 
   const handleOAuthLogin = (provider: 'google' | 'vk') => {
-    const returnUrl = window.location.origin + '/account'
+    const returnUrl = '/account'
     window.location.href = `/api/auth/${provider}/start?return=${encodeURIComponent(returnUrl)}`
   }
 

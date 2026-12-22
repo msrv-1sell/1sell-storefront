@@ -1,14 +1,13 @@
 import React, { useId, useRef, useState } from 'react'
-import { Session, setSession } from '../lib/session'
+import { type BuyerProfile, logoutBuyer } from '../lib/session'
 import { useToast } from '../lib/toast'
 import { PrivacyPolicyLink, useStorePolicies } from './SaleTerms'
 
 interface UserProfileProps {
-  session: Session
-  onLogout: () => void
+  session: BuyerProfile
 }
 
-const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
+const UserProfile: React.FC<UserProfileProps> = ({ session }) => {
   const { legal, privacy } = useStorePolicies()
   const [showProfile, setShowProfile] = useState(false)
   const profileButton = useRef<HTMLButtonElement>(null)
@@ -38,20 +37,13 @@ const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
     }
   }
 
-  const handleLogout = () => {
-    if (confirm('Вы уверены, что хотите выйти?')) {
-      // Очищаем сессию
-      setSession(null)
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem('sf_cart')
-        localStorage.removeItem('sf_favorites')
-      }
-      
-      // Вызываем callback
-      onLogout()
-      
-      // Редиректим на главную
-      window.location.href = '/'
+  const handleLogout = async () => {
+    if (!confirm('Вы уверены, что хотите выйти?')) return
+    try {
+      if (await logoutBuyer()) window.location.assign('/')
+      else show({ type: 'error', text: 'Не удалось выйти. Попробуйте ещё раз.' })
+    } catch {
+      show({ type: 'error', text: 'Не удалось выйти. Попробуйте ещё раз.' })
     }
   }
 
@@ -139,12 +131,6 @@ const UserProfile: React.FC<UserProfileProps> = ({ session, onLogout }) => {
               overflowWrap: 'anywhere'
             }}>
               {session.email}
-            </div>
-            <div style={{
-              fontSize: 12,
-              color: '#6b7280'
-            }}>
-              {session.token?.startsWith('oauth_') ? 'Вход через социальную сеть' : 'Email аутентификация'}
             </div>
           </div>
 

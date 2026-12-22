@@ -1,3 +1,4 @@
+import { mockBuyerProfile } from './buyer-fixture'
 import { expect, test, type Page } from '@playwright/test'
 import { createServer } from 'node:http'
 
@@ -157,9 +158,7 @@ for (const [width, longAccount] of [[320, false], [320, true], [390, false], [14
     const email = longAccount ? 'synthetic-buyer-with-a-very-long-account-name@example.test' : 'signed@example.com'
     cart = [{ ...offer, price: 235 }]
     await page.setViewportSize({ width, height: 900 })
-    await page.addInitScript(email => {
-      localStorage.setItem('sf_session_v1', JSON.stringify({ email, token: 'synthetic-buyer' }))
-    }, email)
+    await mockBuyerProfile(page, email)
     await page.goto('/cart')
     for (const path of ['/cart', '/checkout']) {
       await expect(page).toHaveURL(new RegExp(`${path}$`))

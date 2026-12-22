@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import type { GetServerSideProps } from 'next'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/router'
 import { setSession } from '../../lib/session'
 import { loginWithOtp } from '../../lib/otp'
@@ -8,38 +9,41 @@ import { useStorePolicies } from '../../components/SaleTerms'
 export default function SignedLinkPage() {
   const router = useRouter()
   const { optionalFeaturesAllowed, pending } = useStorePolicies()
-  const [msg, setMsg] = useState<string>('Подтверждаем ссылку...')
-  const [err, setErr] = useState<string | null>(null)
+  const [message, setMessage] = useState('Подтверждаем ссылку…')
+  const attempt = useRef<{ email: string | null; code: string | null; next: string | null } | undefined>(undefined)
+  const started = useRef(false)
 
   useEffect(() => {
-    const run = async () => {
-      const email = typeof router.query.email === 'string' ? router.query.email : undefined
-      const token = (typeof router.query.token === 'string' ? router.query.token : undefined) ||
-                    (typeof router.query.otp === 'string' ? router.query.otp : undefined)
-      if (!email || !token) {
-        setErr('Некорректная ссылка');
-        return;
-      }
-      try {
-        setSession(await loginWithOtp(email, token))
-        setMsg('Вход выполнен, перенаправляем...')
-        const next = typeof router.query.redirect === 'string' ? localReturnPath(router.query.redirect) : null
-        await router.replace(next ?? '/account')
-      } catch (e: any) {
-        setErr(String(e?.message || e))
-      }
+    const params = new URLSearchParams(location.search)
+    attempt.current = {
+      email: params.get('email'), code: params.get('token') || params.get('otp'),
+      next: localReturnPath(params.get('redirect')),
     }
-    if (router.isReady && optionalFeaturesAllowed) run()
+    history.replaceState(history.state, '', location.pathname)
+  }, [])
+
+  useEffect(() => {
+    if (!optionalFeaturesAllowed || started.current || !attempt.current) return
+    const { email, code, next } = attempt.current
+    started.current = true
+    attempt.current = undefined
+    if (!email || !code) { setMessage('Некорректная ссылка'); return }
+    void loginWithOtp(email, code).then(session => {
+      setSession(session)
+      return router.replace(next ?? '/account')
+    }).catch(() => setMessage('Не удалось подтвердить ссылку. Войдите по новому коду.'))
   }, [optionalFeaturesAllowed, router])
 
-  return (
-    <div style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
-      <h1>Подтверждение входа</h1>
-      {!pending && !optionalFeaturesAllowed
-        ? <p>Откройте <a href="/account">страницу входа</a>, чтобы продолжить.</p>
-        : err ? <p style={{ color: '#b00' }}>{err}</p> : <p style={{ color: '#2563eb' }}>{msg}</p>}
-    </div>
-  )
+  return <div style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
+    <h1>Подтверждение входа</h1>
+    {!pending && !optionalFeaturesAllowed
+      ? <p>Откройте <a href="/account">страницу входа</a>, чтобы продолжить.</p>
+      : <p role="status">{message}</p>}
+  </div>
 }
 
-
+export const getServerSideProps: GetServerSideProps = async ({ res }) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  return { props: {} }
+}

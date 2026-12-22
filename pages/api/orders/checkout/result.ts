@@ -39,4 +39,4 @@ export default withStore(async (req, res, store) => {
   } catch {
     return res.status(502).json({ error: 'order_result_unavailable' })
   }
-})
+}, { buyerSession: true })

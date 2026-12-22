@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/router'
 import { getSession, sessionEventName } from '../lib/session'
-import { orderHistoryLoginHref } from '../lib/buyer-session'
+import { buyerFetch, orderHistoryLoginHref, useBuyerRevision } from '../lib/buyer-session'
 
 const pendingCheckout = 'storefront:pending-checkout'
 
@@ -28,14 +28,15 @@ export default function CheckoutRecovery({ orderKey, onRecovered }: {
   onRecovered: () => void
 }) {
   const router = useRouter()
+  const revision = useBuyerRevision()
   const active = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [recoveredId, setRecoveredId] = useState<string>()
   useEffect(() => {
-    let token = getSession()?.token
+    let token = getSession()?.revision
     function reset() {
-      const current = getSession()?.token
+      const current = getSession()?.revision
       if (current === token) return
       token = current
       active.current?.abort()
@@ -54,21 +55,19 @@ export default function CheckoutRecovery({ orderKey, onRecovered }: {
   }, [])
 
   async function check() {
-    if (active.current) return
+    if (active.current || revision === undefined) return
     const controller = new AbortController()
     active.current = controller
     setBusy(true)
     setNotice('')
-    const token = getSession()?.token
+    const token = getSession()?.revision
     try {
-      const headers = new Headers({ 'Idempotency-Key': orderKey })
-      if (token) headers.set('authorization', `Bearer ${token}`)
-      const response = await fetch('/api/orders/checkout/result', {
-        headers, cache: 'no-store', signal: controller.signal,
+      const response = await buyerFetch('/api/orders/checkout/result', token, {
+        headers: { 'Idempotency-Key': orderKey }, signal: controller.signal,
       })
       const result = response.ok ? await response.json() : null
       if (controller.signal.aborted) return
-      if (getSession()?.token !== token || response.status === 404) {
+      if (getSession()?.revision !== token || response.status === 404) {
         setNotice('Результат заказа пока недоступен в этом сеансе.')
       } else if (typeof result?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(result.id)) {
         // The authorized result identifies the order, but carries no proof of the original cart revision.
@@ -110,7 +109,7 @@ export default function CheckoutRecovery({ orderKey, onRecovered }: {
     </> : <>
       <h1>Проверить отправленный заказ</h1>
       <p>Ответ об оформлении не получен. Проверьте результат этой отправки.</p>
-      <button type="button" disabled={busy} onClick={() => void check()}>Проверить заказ</button>
+      <button type="button" disabled={busy || revision === undefined} onClick={() => void check()}>Проверить заказ</button>
       <p><a href={orderHistoryLoginHref('/checkout')}>Войти в свой аккаунт</a></p>
     </>}
     {notice && <p role="status">{notice}</p>}

@@ -404,6 +404,13 @@ export interface paths {
      */
     get: operations["listSellerStorefronts"];
   };
+  "/seller/shops/{tenant_id}/appearance/storefront-policies": {
+    /**
+     * Получить сведения о хранении и смене витрины
+     * @description Требуется сессия продавца с правом appearance.read для указанного магазина. Сведения из доверенного снимка относятся к точной паре id и version. Если пары нет, последствия для этой версии неизвестны. Снимок не определяет текущую витрину, срок лицензии или право публикации.
+     */
+    get: operations["listSellerStorefrontPolicies"];
+  };
   "/seller/shops/{tenant_id}/synchronizations/detail": {
     /**
      * Получить наблюдения маркетплейса по заказу или SKU
@@ -730,6 +737,34 @@ export interface components {
       schema_version: 1;
       items: components["schemas"]["StorefrontCard"][];
     };
+    StorefrontPolicies: {
+      /** @enum {integer} */
+      schema_version: 1;
+      /** @description По одной записи на точную пару id и version. */
+      items: components["schemas"]["StorefrontPolicy"][];
+    };
+    StorefrontPolicy: {
+      id: string;
+      version: string;
+      saas: boolean;
+      self_hosted: boolean;
+      ai_ready: boolean;
+      /** @description Поставка проверена 1sell. */
+      verified: boolean;
+      /** @enum {string} */
+      storage: "core_only" | "external" | "unknown";
+      additional_data: components["schemas"]["StorefrontPolicyTranslations"];
+      on_switch: components["schemas"]["StorefrontPolicyTranslations"];
+      on_expiry: components["schemas"]["StorefrontPolicyTranslations"];
+      retention: components["schemas"]["StorefrontPolicyTranslations"];
+      export_instructions: components["schemas"]["StorefrontPolicyTranslations"];
+    };
+    StorefrontPolicyTranslations: {
+      ru: components["schemas"]["StorefrontPolicyText"];
+      en: components["schemas"]["StorefrontPolicyText"];
+    };
+    /** @description Простой текст без ссылок, кода и контактных данных. */
+    StorefrontPolicyText: string;
     StorefrontCard: {
       id: string;
       version: string;
@@ -4390,6 +4425,44 @@ export interface operations {
         content: never;
       };
       /** @description Снимок каталога недоступен */
+      503: {
+        content: never;
+      };
+    };
+  };
+  /**
+   * Получить сведения о хранении и смене витрины
+   * @description Требуется сессия продавца с правом appearance.read для указанного магазина. Сведения из доверенного снимка относятся к точной паре id и version. Если пары нет, последствия для этой версии неизвестны. Снимок не определяет текущую витрину, срок лицензии или право публикации.
+   */
+  listSellerStorefrontPolicies: {
+    parameters: {
+      path: {
+        tenant_id: components["parameters"]["SellerTenantId"];
+      };
+    };
+    responses: {
+      /** @description Проверенный снимок политик из поставки Core */
+      200: {
+        headers: {
+          "Cache-Control"?: "no-store";
+        };
+        content: {
+          "application/json": components["schemas"]["StorefrontPolicies"];
+        };
+      };
+      /** @description Требуется авторизация продавца */
+      401: {
+        content: never;
+      };
+      /** @description Нет права чтения оформления магазина */
+      403: {
+        content: never;
+      };
+      /** @description Некорректный идентификатор магазина */
+      422: {
+        content: never;
+      };
+      /** @description Снимок политик недоступен */
       503: {
         content: never;
       };

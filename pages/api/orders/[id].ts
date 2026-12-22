@@ -1,3 +1,4 @@
+import { serveOnPremGuestResult } from '../../../lib/server/on-prem-guest-result'
 import { withStore } from '../../../lib/server/store-api'
 import { forwardBuyerRequest } from '../../../lib/server/buyer-proxy'
 import { legalMode } from '../../../lib/server/store-legal'
@@ -17,7 +18,8 @@ export default withStore((req, res, store) => {
     return forwardBuyerRequest(req, res, store, `guest-orders/${encodeURIComponent(id)}`, 'GET',
       new URLSearchParams({ token }), undefined, acceptanceHeader)
   }
+  if (!store.hostname && req.headers.authorization === undefined) return serveOnPremGuestResult(req, res, store, id)
   const hasBearer = /^Bearer\s+\S+$/i.test(req.headers.authorization || '')
   return forwardBuyerRequest(req, res, store, `orders/${encodeURIComponent(id)}`, 'GET',
     undefined, undefined, hasBearer ? acceptanceHeader : undefined)
-})
+}, { buyerSession: true })

@@ -1,19 +1,30 @@
 import { useEffect, useState } from 'react'
-import { getSession, sessionEventName } from './session'
+import { getSession, refreshSession, sessionEventName, type Session } from './session'
 
-export function useBuyerToken() {
-  const [token, setToken] = useState<string | null>()
+export function useBuyerSession() {
+  const [session, setSession] = useState<Session>()
   useEffect(() => {
-    const update = () => setToken(getSession()?.token || null)
-    update()
+    let mounted = true
+    const update = () => { if (mounted) setSession(getSession()) }
+    const refresh = () => { void refreshSession().then(update) }
+    const checkVisibility = () => { if (!document.hidden) refresh() }
     window.addEventListener(sessionEventName, update)
-    window.addEventListener('storage', update)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', checkVisibility)
+    refresh()
     return () => {
+      mounted = false
       window.removeEventListener(sessionEventName, update)
-      window.removeEventListener('storage', update)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', checkVisibility)
     }
   }, [])
-  return token
+  return session
+}
+
+export function useBuyerRevision() {
+  const session = useBuyerSession()
+  return session === undefined ? undefined : session?.revision ?? null
 }
 
 export function localReturnPath(value: string | null) {
@@ -34,12 +45,20 @@ export function orderHistoryLoginHref(redirect: '/account' | '/checkout' = '/acc
   return '/account?' + new URLSearchParams({ 'order-login': '1', reauth: '1', redirect })
 }
 
-export function buyerFetch(path: string, token: string, init?: RequestInit) {
-  const headers = new Headers(init?.headers)
-  headers.set('authorization', `Bearer ${token}`)
+export function buyerHeaders(revision: string | null | undefined, initial?: HeadersInit) {
+  const headers = new Headers(initial)
+  headers.set('x-requested-with', 'storefront')
+  headers.set('x-storefront-buyer', revision ?? 'guest')
+  return headers
+}
+
+export function buyerFetch(path: string, revision: string | null | undefined, init?: RequestInit) {
+  if (!/^\/api\//.test(path)) throw new Error('Expected a local buyer API route')
   return fetch(path, {
     ...init,
+    credentials: 'same-origin',
+    redirect: 'error',
     cache: 'no-store',
-    headers: Object.fromEntries(headers),
+    headers: Object.fromEntries(buyerHeaders(revision, init?.headers)),
   })
 }

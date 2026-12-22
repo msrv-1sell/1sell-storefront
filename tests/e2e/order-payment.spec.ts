@@ -1,3 +1,4 @@
+import { setBuyerCookie } from './buyer-fixture'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { createServer, type Server } from 'node:http'
 
@@ -65,6 +66,11 @@ test.beforeAll(async () => {
         })
       }
       return json(200, { tenant_id, version: null, document_url: null })
+    }
+    if (req.url === '/api/v1/auth/me') {
+      if (req.headers.authorization === `Bearer ${buyerToken}`) return json(200, { email: 'buyer@example.test' })
+      if (req.headers.authorization === `Bearer ${historyBuyer}`) return json(200, { email: 'history-buyer@example.test' })
+      return json(401, {})
     }
     if (req.url === '/api/v1/meta/auth-config') return json(200, { auth_mode: 'password', oauth_providers: [] })
     if (req.url === '/api/v1/auth/login' && req.method === 'POST') return json(200, { access_token: historyBuyer })
@@ -346,10 +352,8 @@ test('a guest cancellation conflict hides the stale action and requires a fresh 
 test('a signed-in buyer sees current cancellation availability in the order card in English', async ({ page, baseURL }) => {
   const id = 'web-cancel-signed'
   const order = await createCancellationFixture(page.request, baseURL!, id, buyerToken)
-  await page.addInitScript(token => {
-    localStorage.setItem('lang', 'en')
-    localStorage.setItem('sf_session_v1', JSON.stringify({ email: 'buyer@example.test', token }))
-  }, buyerToken)
+  await page.addInitScript(() => localStorage.setItem('lang', 'en'))
+  await setBuyerCookie(page, baseURL!, buyerToken)
   order.payment = 'pending'
   await page.goto(`/orders/${id}`)
   await expect(page.getByText('Payment in progress', { exact: true })).toBeVisible()
@@ -492,9 +496,7 @@ test('guest retries order creation and reconciles payment after returning from t
 })
 
 test('buyer resumes payment from the order details page', async ({ page }) => {
-  await page.addInitScript(token => {
-    localStorage.setItem('sf_session_v1', JSON.stringify({ email: 'buyer@example.test', token }))
-  }, buyerToken)
+  await setBuyerCookie(page, 'http://127.0.0.1:3101', buyerToken)
   await page.context().route(buyerProviderUrl, route => {
     buyerPaid = true
     return route.fulfill({
@@ -522,9 +524,7 @@ test('buyer resumes payment from the order details page', async ({ page }) => {
 })
 
 test('agent purchase and its order card show the Core refund when storefront payment returns 404', async ({ page }) => {
-  await page.addInitScript(token => {
-    localStorage.setItem('sf_session_v1', JSON.stringify({ email: 'buyer@example.test', token }))
-  }, buyerToken)
+  await setBuyerCookie(page, 'http://127.0.0.1:3101', buyerToken)
 
   await page.goto(`/agent-checkout/quotes/${agentQuoteId}?refunded_amount=999.99`)
   await expect(page.getByText('Возвращено: 250.25 RUB')).toBeVisible()
@@ -616,13 +616,13 @@ test('guest details use the existing access link and omit the edition on denial 
   await expect(page.getByText(/Принята версия условий/)).toHaveCount(0)
 })
 
-test('order status matches the seller receipt to the edition and ignores a late result for a previous ID', async ({ page }) => {
-  await page.addInitScript(({ token, versionA }) => {
-    localStorage.setItem('sf_session_v1', JSON.stringify({ token, email: 'history-buyer@example.test' }))
+test('order status ignores obsolete local receipts and a late result for a previous ID', async ({ page }) => {
+  await setBuyerCookie(page, 'http://127.0.0.1:3101', historyBuyer)
+  await page.addInitScript(versionA => {
     const receipt = { version: versionA, seller: 'Исторический продавец', total: 999 }
     sessionStorage.setItem('sale-terms:order:history-a', JSON.stringify(receipt))
     sessionStorage.setItem('sale-terms:order:history-b', JSON.stringify(receipt))
-  }, { token: historyBuyer, versionA: editionA })
+  }, editionA)
   await page.clock.install()
   let oldReads = 0
   let currentReads = 0
@@ -635,7 +635,8 @@ test('order status matches the seller receipt to the edition and ignores a late 
   try {
     await page.goto('/order-status?id=history-a')
     await expect(page.getByRole('heading', { name: 'Заказ №history-a принят' })).toBeVisible()
-    await expect(page.getByText('Продавец Исторический продавец')).toBeVisible()
+    await expect(page.getByText('Продавец Исторический продавец')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('sale-terms:order:history-a'))).toBeNull()
     await expect(page.getByText(/Принята версия условий/)).toHaveCount(1)
     await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
 
@@ -679,4 +680,32 @@ test('the payment return heading wraps an unbroken order ID on mobile', async ({
     await expect(heading).toBeInViewport({ ratio: 1 })
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
   }
+})
+
+test('browser login is host-only, ignores old stored credentials and signs out across tabs', async ({ page, context, baseURL }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('sf_session_v1', JSON.stringify({ email: 'legacy@example.test', token: 'old-token' }))
+    sessionStorage.setItem('checkout:on-prem:receipt', JSON.stringify({ id: 'foreign', total: 999 }))
+  })
+  await page.goto('/account')
+  await page.getByPlaceholder('example@email.com').fill('history-buyer@example.test')
+  await page.getByPlaceholder('Введите пароль').fill('synthetic-password')
+  const response = page.waitForResponse(res => res.url().endsWith('/api/auth/password'))
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  expect(await (await response).json()).toEqual({ session: { email: 'history-buyer@example.test', revision: expect.any(String) } })
+  await expect(page.getByText('Вы вошли как: history-buyer@example.test')).toBeVisible()
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.cookie])))
+    .not.toMatch(/history-buyer|old-token|legacy@example|checkout:on-prem:receipt/)
+  const cookie = (await context.cookies(baseURL!)).find(item => item.name === '__Host-sf_buyer')
+  expect(cookie).toMatchObject({ httpOnly: true, secure: true, domain: '127.0.0.1' })
+  expect((await context.cookies(otherStore)).some(item => item.name === '__Host-sf_buyer')).toBe(false)
+  const otherTab = await context.newPage()
+  await otherTab.goto('/orders/history-a')
+  await expect(otherTab.getByRole('heading', { name: 'Заказ #history-a' })).toBeVisible()
+  await page.getByRole('button', { name: /history-buyer@example.test/ }).click()
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: /Выйти/ }).click()
+  await expect(page).toHaveURL('/')
+  await expect(otherTab.getByRole('link', { name: 'Войдите' })).toBeVisible()
+  expect((await context.cookies(baseURL!)).some(item => item.name === '__Host-sf_buyer')).toBe(false)
 })

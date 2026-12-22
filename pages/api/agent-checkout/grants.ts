@@ -9,4 +9,4 @@ export default withStore(async (req, res, store) => {
   }
   const body = req.body === '' ? undefined : req.body
   return forwardBuyerRequest(req, res, store, 'agent-checkout/grants', 'POST', undefined, body)
-})
+}, { buyerSession: true })

@@ -1,3 +1,4 @@
+import { establishBuyerSession } from '../../../lib/server/buyer-cookie'
 import { z } from 'zod'
 import { withStore } from '../../../lib/server/store-api'
 import { legalMode } from '../../../lib/server/store-legal'
@@ -32,10 +33,8 @@ export default withStore(async (req, res, store) => {
     if (sendCode && upstream.status === 202) return res.status(202).json({ status: 'accepted' })
     if (!sendCode && upstream.status === 401) return res.status(401).json({ error: 'order_login_rejected' })
     if (!sendCode && upstream.status === 200) {
-      const token = (await upstream.json())?.access_token
-      if (typeof token === 'string' && /^[^\s,]{1,512}$/.test(token)) {
-        return res.status(200).json({ session: { email: body.email, token } })
-      }
+      const revision = establishBuyerSession(res, await upstream.json())
+      if (revision) return res.status(200).json({ session: { email: body.email, revision } })
     }
   } catch {
     // Surface only a fixed response for upstream failures.

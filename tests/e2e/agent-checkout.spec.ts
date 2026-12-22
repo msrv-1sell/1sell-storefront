@@ -1,10 +1,10 @@
+import { buyerRevision, mockBuyerProfile } from './buyer-fixture'
 import { expect, test } from '@playwright/test'
 
 test('buyer confirms the quoted amount and sees the payment result', async ({ page }) => {
   const quotePath = '/agent-checkout/quotes/test-quote'
   const apiPath = '/api' + quotePath
   const paymentUrl = 'https://payment.example.test/test-payment'
-  const buyerToken = 'browser-test-buyer'
   const quote = {
     tenant_id: 'test-shop',
     items: [{ offer_id: 'test-offer', sku: 'TEST', qty: '1', unit_price: '250.00', total: '250.00' }],
@@ -22,7 +22,8 @@ test('buyer confirms the quoted amount and sees the payment result', async ({ pa
   await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
   await page.route('**' + apiPath + '**', async route => {
     const request = route.request()
-    expect(request.headers().authorization).toBe('Bearer ' + buyerToken)
+    expect(request.headers().authorization).toBeUndefined()
+    expect(request.headers()['x-storefront-buyer']).toBe(buyerRevision)
     const path = new URL(request.url()).pathname
     if (path === apiPath && request.method() === 'GET') {
       return route.fulfill({ json: quote })
@@ -48,9 +49,7 @@ test('buyer confirms the quoted amount and sees the payment result', async ({ pa
 
   expect((await page.goto(quotePath))?.status()).toBe(200)
   await expect(page.getByRole('link', { name: 'Войдите' })).toBeVisible()
-  await page.evaluate(token => {
-    localStorage.setItem('sf_session_v1', JSON.stringify({ token, email: 'buyer@example.test' }))
-  }, buyerToken)
+  await mockBuyerProfile(page, 'buyer@example.test')
   await page.reload()
   const confirm = page.getByRole('button', { name: 'Подтвердить покупку на 250.00 RUB' })
   await confirm.click()

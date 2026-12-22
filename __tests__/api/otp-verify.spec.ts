@@ -23,12 +23,12 @@ afterEach(() => { process.env = originalEnv })
 function request() {
   return createMocks<NextApiRequest, NextApiResponse>({
     method: 'POST',
-    headers: { host: 'one.example.test' },
+    headers: { host: 'one.example.test', 'x-requested-with': 'storefront' },
     body: { email, otp: '1234' },
   })
 }
 
-it('logs in with the Core OTP once and returns only the issued access token', async () => {
+it('uses the Core OTP once and keeps both Core credentials out of JavaScript', async () => {
   const { req, res } = request()
   const token = 'issued-by-core'
   coreFetch.mockResolvedValue(Response.json({ access_token: token, refresh_token: 'fixture-refresh' }))
@@ -42,7 +42,11 @@ it('logs in with the Core OTP once and returns only the issued access token', as
   )
   expect(res.statusCode).toBe(200)
   expect(res.getHeader('Cache-Control')).toBe('private, no-store')
-  expect(res._getJSONData()).toEqual({ session: { email, token }, token })
+  const reply = res._getJSONData() as { session: { revision: string } }
+  expect(reply).toEqual({ session: { email, revision: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) } })
+  expect(res.getHeader('Set-Cookie')).toMatch(new RegExp(`=${token}~${reply.session.revision}; HttpOnly; SameSite=Lax; Path=/;`))
+  expect(res._getData()).not.toContain(token)
+  expect(res._getData()).not.toContain('fixture-refresh')
 })
 
 it.each([

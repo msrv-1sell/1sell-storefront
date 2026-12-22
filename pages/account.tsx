@@ -1,8 +1,8 @@
 import type { GetServerSideProps } from "next";
 import Head from "next/head";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getSession, setSession, sessionEventName, Session } from "../lib/session";
-import { buyerFetch, localReturnPath, orderHistoryLoginHref } from "../lib/buyer-session";
+import { logoutBuyer, type Session } from "../lib/session";
+import { buyerFetch, localReturnPath, orderHistoryLoginHref, useBuyerSession } from "../lib/buyer-session";
 import AgentGrant from "../components/AgentGrant";
 import { useToast } from "../lib/toast";
 import { useI18n } from "../lib/i18n";
@@ -90,15 +90,19 @@ export const getServerSideProps: GetServerSideProps<AccountProps> = async ({ req
     orderLoginEnabled, initialOrderLogin: query['order-login'] === '1' } };
 };
 
-export default function AccountPage({
+export default function AccountPage(props: AccountProps) {
+  const session = useBuyerSession();
+  return <AccountContent key={session?.revision ?? 'guest'} {...props} session={session} />;
+}
+
+function AccountContent({ session,
   legacyPaymentMethods = true, orderLoginEnabled = false, initialOrderLogin = false,
-}: AccountProps) {
+}: AccountProps & { session: Session | undefined }) {
   const { lang } = useI18n();
   const title = <Head><title>{lang === 'en' ? 'Account — 1sell' : 'Личный кабинет — 1sell'}</title></Head>;
   const { legal, privacy, pending } = useStorePolicies();
   const mayCollect = !pending && legal?.collectionAllowed !== false;
   const mayManageLegacyPaymentMethods = mayCollect && !legal && legacyPaymentMethods;
-  const [session, setSess] = useState<Session>(null);
   const [reauth, setReauth] = useState(false);
   const [orderLogin, setOrderLogin] = useState(initialOrderLogin);
   const [addresses, setAddresses] = useState<UserAddress[]>([]);
@@ -113,7 +117,7 @@ export default function AccountPage({
   const [tracking, setTracking] = useState(false);
   const editingAddress = useMemo(() => addresses.find((a) => a.id === editingAddressId) || null, [addresses, editingAddressId]);
   const { data: orders, error: ordersError, isLoading: ordersLoading, mutate: reloadOrders } = useSWR(
-    session?.token && (!reauth || !mayCollect && !orderLoginEnabled) ? ['/api/account/orders?limit=50', session.token] as const : null,
+    session?.revision && (!reauth || !mayCollect && !orderLoginEnabled) ? ['/api/account/orders?limit=50', session.revision] as const : null,
     async ([path, token]): Promise<Array<{ id: string; status: string; total: number | null; currency: string | null }>> => {
       const response = await buyerFetch(path, token);
       if (!response.ok) {
@@ -124,14 +128,10 @@ export default function AccountPage({
     { refreshInterval: tracking ? 4000 : 0 }
   );
 
-  const requestJson = useCallback(async (input: RequestInfo, init: RequestInit = {}) => {
+  const requestJson = useCallback(async (input: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers as HeadersInit | undefined);
     headers.set('accept', 'application/json');
-    if (session?.token) {
-      headers.set('authorization', `Bearer ${session.token}`);
-    }
-
-    const response = await fetch(input, { ...init, headers });
+    const response = await buyerFetch(input, session?.revision, { ...init, headers });
     const text = await response.text();
     let payload: any = null;
 
@@ -151,7 +151,7 @@ export default function AccountPage({
     }
 
     return payload;
-  }, [session?.token]);
+  }, [session?.revision]);
 
   const handleError = useCallback((error: unknown, fallback: string) => {
     const message = error instanceof Error && error.message ? error.message : fallback;
@@ -301,60 +301,21 @@ export default function AccountPage({
     const params = new URLSearchParams(window.location.search);
     setReauth(params.get('reauth') === '1' && !!localReturnPath(params.get('redirect')));
     setOrderLogin(params.get('order-login') === '1');
-    const update = () => setSess(getSession());
-    update();
-    window.addEventListener(sessionEventName, update);
-    window.addEventListener('storage', update);
-    return () => {
-      window.removeEventListener(sessionEventName, update);
-      window.removeEventListener('storage', update);
-    };
   }, []);
-  // OAuth callback via URL param
+
   useEffect(() => {
-    if (typeof window === 'undefined' || !mayCollect) return;
-    const usp = new URLSearchParams(window.location.search);
-    const oauthEmail = usp.get('oauth_email');
-    const oauthProvider = usp.get('oauth_provider');
-    const error = usp.get('error');
-    
-    if (error) {
-      let errorMessage = 'Неизвестная ошибка';
-      switch (error) {
-        case 'access_denied':
-          errorMessage = 'Доступ запрещен. Попробуйте еще раз.';
-          break;
-        case 'invalid_request':
-          errorMessage = 'Некорректный запрос. Попробуйте еще раз.';
-          break;
-        case 'oauth_failed':
-          errorMessage = 'Ошибка авторизации через социальную сеть.';
-          break;
-        case 'missing_parameters':
-          errorMessage = 'Отсутствуют необходимые параметры.';
-          break;
-        default:
-          errorMessage = `Ошибка авторизации: ${error}`;
-      }
-      
-      show({ type: 'error', text: errorMessage });
-      usp.delete('error');
-      const url = `${window.location.pathname}${usp.toString() ? '?' + usp.toString() : ''}${window.location.hash}`;
-      window.history.replaceState(null, '', url);
-      return;
+    const params = new URLSearchParams(window.location.search);
+    const error = params.get('error');
+    if (mayCollect && error) show({ type: 'error', text: 'Не удалось войти через социальную сеть.' });
+    let changed = false;
+    for (const name of ['oauth_email', 'oauth_name', 'oauth_provider', 'error']) {
+      if (params.has(name)) { params.delete(name); changed = true; }
     }
-    
-    if (oauthEmail && !session) {
-      const s: Session = { email: oauthEmail, token: `oauth_${oauthProvider}_${Date.now()}` };
-      setSession(s);
-      setSess(s);
-      show({ type: 'success', text: `Вход через ${oauthProvider === 'google' ? 'Google' : 'VK'} выполнен` });
-      usp.delete('oauth_email');
-      usp.delete('oauth_provider');
-      const url = `${window.location.pathname}${usp.toString() ? '?' + usp.toString() : ''}${window.location.hash}`;
-      window.history.replaceState(null, '', url);
+    if (changed) {
+      const query = params.toString();
+      window.history.replaceState(window.history.state, '', window.location.pathname + (query ? '?' + query : '') + window.location.hash);
     }
-  }, [mayCollect, session, show]);
+  }, [mayCollect, show]);
 
 
   useEffect(() => {
@@ -370,7 +331,7 @@ export default function AccountPage({
   }, [tab]);
 
   useEffect(() => {
-    if (!session?.token || !mayCollect) {
+    if (!session?.revision || !mayCollect) {
       setAddresses([]);
       setMethods([]);
       return;
@@ -380,10 +341,9 @@ export default function AccountPage({
     if (mayManageLegacyPaymentMethods) refreshMethods();
   }, [mayCollect, mayManageLegacyPaymentMethods, session, refreshAddresses, refreshMethods]);
 
-  const handleLogin = (newSession: Session) => {
-    setSess(newSession);
+  const handleLogin = () => {
     const path = localReturnPath(new URLSearchParams(window.location.search).get('redirect'));
-    if (newSession?.token && path) window.location.replace(path);
+    if (path) window.location.replace(path);
     else {
       setReauth(false);
       setOrderLogin(false);
@@ -432,18 +392,24 @@ export default function AccountPage({
         </div>
         <div>Вы вошли как: {session.email}</div>
         {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
-        {!mayCollect && <p role="status">Новые действия временно недоступны. Ранее оформленные заказы доступны ниже.</p>}
-        {session.token && mayCollect && legal?.checkoutAllowed !== false && <AgentGrant key={session.token} token={session.token} />}
+        {!mayCollect && <>
+          <p role="status">Новые действия временно недоступны. Ранее оформленные заказы доступны ниже.</p>
+          <button type="button" onClick={async () => {
+            try { if (await logoutBuyer()) return; } catch {}
+            show({ type: 'error', text: 'Не удалось выйти. Попробуйте ещё раз.' });
+          }}>{lang === 'en' ? 'Sign out' : 'Выйти'}</button>
+        </>}
+        {session.revision && mayCollect && legal?.checkoutAllowed !== false && <AgentGrant key={session.revision} revision={session.revision} />}
       <nav style={{ display: 'flex', gap: 8, marginTop: 12 }}>
         <button onClick={() => setTab('orders')} aria-pressed={tab==='orders'}>Заказы</button>
-        {session.token && mayCollect && <button onClick={() => setTab('addresses')} aria-pressed={tab==='addresses'}>Адреса</button>}
+        {session.revision && mayCollect && <button onClick={() => setTab('addresses')} aria-pressed={tab==='addresses'}>Адреса</button>}
         {mayManageLegacyPaymentMethods && <button onClick={() => setTab('methods')} aria-pressed={tab==='methods'}>Платёжные методы</button>}
       </nav>
 
       {(tab === 'orders' || !mayCollect || tab === 'methods' && !mayManageLegacyPaymentMethods) && (
         <div>
           <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-            <button onClick={() => { void reloadOrders(); }} disabled={!session.token || ordersLoading}>Загрузить заказы</button>
+            <button onClick={() => { void reloadOrders(); }} disabled={!session.revision || ordersLoading}>Загрузить заказы</button>
             <button onClick={() => setTracking(!tracking)}>{tracking ? "Остановить трекинг" : "Включить трекинг"}</button>
           </div>
           {ordersLoading && <p>Загружаем заказы…</p>}
@@ -460,7 +426,7 @@ export default function AccountPage({
         </div>
       )}
 
-      {session.token && mayCollect && tab === 'addresses' && (
+      {session.revision && mayCollect && tab === 'addresses' && (
         <section style={{ marginTop: 24, display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <h2 style={{ margin: 0 }}>Адреса доставки</h2>

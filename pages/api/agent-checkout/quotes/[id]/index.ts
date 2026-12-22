@@ -16,4 +16,4 @@ export default withStore((req, res, store) => {
     saleTermsVersion: true,
     onMissingSaleTermsVersion: output => setConfirmedQuoteAcceptanceHeader(res, store.tenantId, id, output),
   })
-})
+}, { buyerSession: true })

@@ -3,6 +3,7 @@ import { isIP } from 'node:net'
 import fetchFromNode from 'cross-fetch'
 import type { NextApiRequest, NextApiResponse } from 'next'
 import { resolveStoreWithCore, type Store } from './store-domain'
+import { buyerCookie } from './buyer-cookie'
 
 type CoreFetch = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -57,7 +58,7 @@ export function createStoreApi(store: Store, legacyFetch: CoreFetch = fetch): St
 
 export function withStore(
   handler: (req: NextApiRequest, res: NextApiResponse, store: StoreApi) => unknown,
-  options: { publicData?: boolean; legacyFetch?: CoreFetch; guestCart?: boolean } = {},
+  options: { publicData?: boolean; legacyFetch?: CoreFetch; guestCart?: boolean; buyerSession?: boolean } = {},
 ) {
   return async (req: NextApiRequest, res: NextApiResponse) => {
     const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers?.host)
@@ -72,6 +73,19 @@ export function withStore(
     const api = createStoreApi(store, options.legacyFetch)
     if (!api) {
       return res.status(503).json({ error: 'CORE_API_BASE_URL not configured' })
+    }
+    if (options.buyerSession) {
+      const current = buyerCookie(req)
+      const expected = req.headers['x-storefront-buyer']
+      if (expected !== undefined && expected !== (current?.revision ?? 'guest')) {
+        return res.status(409).json({ error: 'buyer_session_changed' })
+      }
+      if (current && req.headers.authorization === undefined) {
+        if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['x-requested-with'] !== 'storefront') {
+          return res.status(403).json({ error: 'buyer_request_forbidden' })
+        }
+        req.headers.authorization = `Bearer ${current.token}`
+      }
     }
     if (options.guestCart) {
       const { fetchCore } = api

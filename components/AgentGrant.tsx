@@ -11,7 +11,7 @@ type Grant = {
   limit?: { max_amount: string; currency: string }
 }
 
-export default function AgentGrant({ token }: { token: string }) {
+export default function AgentGrant({ revision }: { revision: string }) {
   const [grant, setGrant] = useState<Grant>()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -34,7 +34,7 @@ export default function AgentGrant({ token }: { token: string }) {
         request.headers = { 'content-type': 'application/json' }
         request.body = JSON.stringify(limit)
       }
-      const response = await buyerFetch('/api/agent-checkout/grants', token, request)
+      const response = await buyerFetch('/api/agent-checkout/grants', revision, request)
       if (response.status === 401) {
         setMessage('Сессия истекла. Войдите в кабинет снова.')
       } else if (response.ok) {
@@ -55,7 +55,7 @@ export default function AgentGrant({ token }: { token: string }) {
     setMessage('')
     try {
       const path = `/api/agent-checkout/grants/${encodeURIComponent(grant.id)}/revoke`
-      const response = await buyerFetch(path, token, { method: 'POST' })
+      const response = await buyerFetch(path, revision, { method: 'POST' })
       if (response.status === 204) {
         setGrant(undefined)
         setMessage('Поручение отозвано.')

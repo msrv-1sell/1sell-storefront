@@ -77,4 +77,4 @@ export default withStore(async (req, res, store) => {
 
   res.setHeader('Allow', 'PATCH,DELETE')
   return res.status(405).json({ error: 'Method Not Allowed' })
-})
+}, { buyerSession: true })

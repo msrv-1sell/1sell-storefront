@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 
-VERSION = "0.1.45"
+VERSION = "0.1.46"
 MEMBER = "contracts/http/core.openapi.yaml"
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "lib/generated/core.d.ts"

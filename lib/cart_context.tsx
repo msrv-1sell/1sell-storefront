@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { Cart, readCart, writeCart, addToCart, removeFromCart, setQty, recalc } from "./cart";
+import { Cart, addToCart, removeFromCart, setQty, recalc } from "./cart";
 import { cartClient, type CartItemQuantity, type ServerCart } from "./cart_client";
 import { useToast } from "./toast";
 import { canOrderOffer } from "./api";
@@ -33,11 +33,6 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
   const { show } = useToast();
   const cartRef = useRef<Cart>({ items: [] });
   useEffect(() => { cartRef.current = cart; }, [cart]);
-
-  // Удаляем localStorage - используем только cookie-first подход
-  // useEffect(() => { setCart(readCart()); }, []);
-  // useEffect(() => { writeCart(cart); }, [cart]);
-  
 
   const loadCartFromServer = useCallback(async () => {
     if (!enabled) return;

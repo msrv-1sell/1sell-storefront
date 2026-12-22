@@ -132,4 +132,4 @@ export default withStore(async (req, res, store) => {
     console.error('orders.cancel.upstream_failed');
     return res.status(502).json({ error: 'upstream_failed' })
   }
-})
+}, { buyerSession: true })

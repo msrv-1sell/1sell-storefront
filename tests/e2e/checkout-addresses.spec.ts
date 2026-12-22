@@ -1,3 +1,4 @@
+import { buyerRevision, mockBuyerProfile } from './buyer-fixture'
 import { expect, test } from '@playwright/test'
 
 for (const mode of ['disabled', 'provider-error'] as const) {
@@ -7,13 +8,9 @@ for (const mode of ['disabled', 'provider-error'] as const) {
       const alternative = { id: 22, display: 'Другой сохранённый адрес', country: 'RU' }
       let suggestionRequests = 0
 
-      await page.addInitScript(() => {
-        localStorage.setItem('sf_session_v1', JSON.stringify({
-          email: 'buyer@example.test', token: 'synthetic-token',
-        }))
-      })
-      // All buyer API requests stay inside the test.
       await page.route('**/api/**', route => route.fulfill({ status: 404, json: {} }))
+      await mockBuyerProfile(page, 'buyer@example.test')
+      await page.route('**/checkout/session', route => route.fulfill({ status: 204 }))
       await page.route('**/api/cart', route => route.fulfill({
         json: { items: [{ offer_id: 'test-offer', title: 'Тестовый товар', price: 100, qty: 1 }] },
       }))
@@ -25,7 +22,8 @@ for (const mode of ['disabled', 'provider-error'] as const) {
         return route.fulfill({ status: 503, json: { error: 'synthetic provider failure' } })
       })
       await page.route('**/api/account/addresses', route => {
-        expect(route.request().headers().authorization).toBe('Bearer synthetic-token')
+        expect(route.request().headers().authorization).toBeUndefined()
+        expect(route.request().headers()['x-storefront-buyer']).toBe(buyerRevision)
         if (route.request().method() === 'GET') return route.fulfill({ json: [existing, alternative] })
 
         const payload = route.request().postDataJSON()
@@ -63,7 +61,8 @@ for (const mode of ['disabled', 'provider-error'] as const) {
       )
       await page.getByRole('button', { name: 'Создать заказ' }).click()
       const request = await orderRequest
-      expect(request.headers().authorization).toBe('Bearer synthetic-token')
+      expect(request.headers().authorization).toBeUndefined()
+      expect(request.headers()['x-storefront-buyer']).toBe(buyerRevision)
       expect(request.postDataJSON()).toMatchObject({ shipping_address_id: choice === 'new' ? 23 : 22 })
       expect(request.postDataJSON()).not.toHaveProperty('shipping')
       expect(suggestionRequests).toBe(mode === 'provider-error' ? 1 : 0)

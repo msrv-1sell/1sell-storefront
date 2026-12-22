@@ -49,23 +49,3 @@ export function readAcceptedSaleTermsVersion(headers?: Headers) {
     return undefined
   }
 }
-
-export type SaleTermsReceipt = { version: string; seller: string; total?: number }
-
-export function readStoredSaleTermsReceipt(id: string): SaleTermsReceipt | undefined {
-  try {
-    const saved = sessionStorage.getItem(`sale-terms:order:${id}`)
-    if (!saved) return
-    const receipt = JSON.parse(saved)
-    if ((receipt?.id === undefined || receipt.id === id) &&
-        typeof receipt?.version === 'string' && receipt.version.trim() &&
-        typeof receipt.seller === 'string' && receipt.seller.trim()) {
-      return {
-        version: receipt.version, seller: receipt.seller,
-        total: Number.isFinite(receipt.total) ? receipt.total : undefined,
-      }
-    }
-  } catch {
-    // Order status can still be fetched without browser storage.
-  }
-}

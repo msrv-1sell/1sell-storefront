@@ -31,4 +31,4 @@ export default withStore(async (req, res, store) => {
   return forwardBuyerRequest(req, res, store, path + '/confirm', 'POST', undefined, {
     sale_terms_acceptance: { version: policy.terms.version },
   }, { saleTermsVersion: true })
-})
+}, { buyerSession: true })

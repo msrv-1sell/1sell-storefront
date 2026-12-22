@@ -47,11 +47,14 @@ test.each([
   const orders: Array<Record<string, unknown>> = []
   const saved: Array<Record<string, unknown>> = []
   const queries: string[] = []
+  const buyer = choice === 'guest' ? null : { email: 'buyer@example.test', revision: 'r'.repeat(22) }
   const fetchMock = jest.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input, location.origin)
     const json = (body: unknown, status = 200) =>
       new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
     switch (url.pathname) {
+      case '/api/auth/session': return json({ session: buyer })
+      case `/api/orders/${url.pathname.split('/')[3]}/checkout/session`: return new Response(null, { status: 204 })
       case '/api/meta/address-config':
         return json({ enabled: mode !== 'disabled', provider: 'dadata', country: 'RU' })
       case '/api/utils/address/suggest':
@@ -59,14 +62,13 @@ test.each([
         if (mode === '503' || mode === '429') return json({}, Number(mode))
         return json([{ display: 'г. Тестовый, ул. Садовая, 1', country: 'RU', city: 'Тестовый', street: 'Садовая', house: '1', fias_id: 'test-fias' }])
       case '/api/account/addresses':
-        expect(new Headers(init?.headers as Headers).get('authorization')).toBe('Bearer synthetic-token')
+        expect(new Headers(init?.headers as Headers).get('x-storefront-buyer')).toBe(buyer?.revision)
         if (init?.method !== 'POST') return json([existing])
         saved.push(JSON.parse(String(init.body)))
         return json({ ...saved[0], id: 22 }, 201)
       case '/api/orders':
-        expect(new Headers(init?.headers as Headers).get('authorization')).toBe(
-          choice === 'guest' ? null : 'Bearer synthetic-token',
-        )
+        expect(new Headers(init?.headers as Headers).get('authorization')).toBeNull()
+        expect(new Headers(init?.headers as Headers).get('x-storefront-buyer')).toBe(buyer?.revision ?? 'guest')
         orders.push(JSON.parse(String(init?.body)))
         return json({ id: 'synthetic-order' }, 201)
       default:
@@ -79,7 +81,7 @@ test.each([
   const input = (selector: string) => container.querySelector<HTMLInputElement>(selector)!
 
   try {
-    setSession(choice === 'guest' ? null : { email: 'buyer@example.test', token: 'synthetic-token' })
+    setSession(buyer)
     await act(async () => root.render(createElement(SWRConfig, { value: { provider: () => new Map() } },
       createElement(I18nProvider, { children: createElement(CheckoutPage, { saas: choice !== 'guest' }) }))))
     await act(async () => fill(input('#checkout-name'), 'Тестовый покупатель'))

@@ -7,6 +7,11 @@ import OrderDetailsPage from '../pages/orders/[id]'
 import CheckoutReturn from '../pages/checkout/return'
 import { localReturnPath } from '../lib/buyer-session'
 import { setSession } from '../lib/session'
+
+jest.mock('../lib/session', () => {
+  const session = jest.requireActual('../lib/session')
+  return { ...session, refreshSession: async () => session.getSession() }
+})
 import { I18nProvider } from '../lib/i18n'
 
 jest.mock('../components/Header', () => () => null)
@@ -16,7 +21,7 @@ jest.mock('next/router', () => ({ useRouter: () => mockRouter }))
 
 const quoteEndpoint = '/api/agent-checkout/quotes/quote-1'
 const purchaseEndpoint = quoteEndpoint + '/purchase'
-const buyer = { email: 'buyer@example.test', token: 'opaque-core-buyer-token' }
+const buyer = { email: 'buyer@example.test', revision: 'r'.repeat(22) }
 const partialRefund = { currency: 'RUB', refunded_amount: '250.25', pending_amount: '100.10' }
 const confirmedRefund = { currency: 'RUB', refunded_amount: '350.35', pending_amount: '0.00' }
 const fullRefund = { currency: 'RUB', refunded_amount: '1000.00', pending_amount: '0.00' }
@@ -72,13 +77,13 @@ describe('Покупка через агента', () => {
       tenant_id: 'demo-shop',
       expires_at: quote.expires_at,
     }))
-    await act(async () => root.render(<AgentGrant token={buyer.token} />))
+    await act(async () => root.render(<AgentGrant revision={buyer.revision} />))
     await act(async () => container.querySelector('button')!.click())
 
     expect(fetchMock).toHaveBeenCalledWith('/api/agent-checkout/grants', {
       method: 'POST',
-      cache: 'no-store',
-      headers: { authorization: `Bearer ${buyer.token}` },
+      cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+      headers: { 'x-storefront-buyer': buyer.revision, 'x-requested-with': 'storefront' },
     })
     const grantFields = Array.from(container.querySelectorAll<HTMLInputElement>('input[readonly]'), input => input.value)
     expect(grantFields).toHaveLength(2)
@@ -93,18 +98,18 @@ describe('Покупка через агента', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(201, {
       id: 'grant-1', agent_token: 'agent_temporary', tenant_id: 'demo-shop', expires_at: quote.expires_at,
     })).mockResolvedValueOnce(jsonResponse(204, null))
-    await act(async () => root.render(<AgentGrant token={buyer.token} />))
+    await act(async () => root.render(<AgentGrant revision={buyer.revision} />))
     container.querySelector<HTMLInputElement>('input[name="max_amount"]')!.value = '1500,50'
     await act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/agent-checkout/grants', {
-      method: 'POST', cache: 'no-store',
-      headers: { authorization: `Bearer ${buyer.token}`, 'content-type': 'application/json' },
+      method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+      headers: { 'x-storefront-buyer': buyer.revision, 'x-requested-with': 'storefront', 'content-type': 'application/json' },
       body: JSON.stringify({ max_amount: '1500.50', currency: 'RUB' }),
     })
     expect(container.textContent).toContain('1500.50 RUB')
     await act(async () => container.querySelector<HTMLButtonElement>('button[type="button"]')!.click())
     expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/agent-checkout/grants/grant-1/revoke', {
-      method: 'POST', cache: 'no-store', headers: { authorization: `Bearer ${buyer.token}` },
+      method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error', headers: { 'x-storefront-buyer': buyer.revision, 'x-requested-with': 'storefront' },
     })
     expect(container.querySelector('input[readonly]')).toBeNull()
     expect(container.textContent).toContain('Поручение отозвано.')
@@ -126,7 +131,7 @@ describe('Покупка через агента', () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([quoteEndpoint, quoteEndpoint + '/confirm', purchaseEndpoint])
     expect(fetchMock.mock.calls[1][1]).toMatchObject({
       method: 'POST',
-      headers: { authorization: `Bearer ${buyer.token}` },
+      headers: { 'x-storefront-buyer': buyer.revision, 'x-requested-with': 'storefront' },
     })
     expect(container.textContent).toContain('Покупка подтверждена')
     expect(container.textContent).toContain('Ожидаем, когда агент оформит заказ.')
@@ -155,7 +160,7 @@ describe('Покупка через агента', () => {
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([quoteEndpoint, purchaseEndpoint, purchaseEndpoint])
       for (const [, options] of fetchMock.mock.calls.slice(1)) {
         expect(options).toMatchObject({
-          method: 'GET', cache: 'no-store', headers: { authorization: `Bearer ${buyer.token}` },
+          method: 'GET', cache: 'no-store', credentials: 'same-origin', redirect: 'error', headers: { 'x-storefront-buyer': buyer.revision, 'x-requested-with': 'storefront' },
         })
       }
       expect(container.textContent).toContain('Оплата подтверждена')
@@ -208,11 +213,11 @@ describe('Покупка через агента', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(200, quote))
       .mockResolvedValueOnce(jsonResponse(404, { error: { code: 'quote_not_found' } }))
     await act(async () => root.render(<QuotePage id="quote-1" />))
-    const foreign = { email: 'foreign@example.test', token: 'other-opaque-token' }
+    const foreign = { email: 'foreign@example.test', revision: 'f'.repeat(22) }
     await act(async () => setSession(foreign))
 
     expect(fetchMock).toHaveBeenLastCalledWith(quoteEndpoint, expect.objectContaining({
-      headers: { authorization: `Bearer ${foreign.token}` },
+      headers: { 'x-storefront-buyer': foreign.revision, 'x-requested-with': 'storefront' },
     }))
     expect(container.textContent).toContain('Расчёт недоступен')
     expect(container.textContent).not.toContain('215.00 RUB')
@@ -237,7 +242,7 @@ describe('Покупка через агента', () => {
     }))
     await act(async () => root.render(<I18nProvider><OrderDetailsPage id="order-1" /></I18nProvider>))
     expect(fetchMock).toHaveBeenCalledWith('/api/orders/order-1', expect.objectContaining({
-      headers: { authorization: `Bearer ${buyer.token}` },
+      headers: { 'x-storefront-buyer': buyer.revision, 'x-requested-with': 'storefront' },
     }))
     expect(container.textContent).toContain('Статус платежа: succeeded')
   })
@@ -263,14 +268,14 @@ describe('Покупка через агента', () => {
     await act(async () => pay!.click())
 
     expect(fetchMock).toHaveBeenNthCalledWith(2, paymentEndpoint, {
-      method: 'GET', cache: 'no-store', signal: expect.anything(), headers: new Headers({
-        authorization: `Bearer ${buyer.token}`, 'x-requested-with': 'storefront',
-      }),
+      method: 'GET', cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal: expect.anything(), headers: {
+        'x-storefront-buyer': buyer.revision, 'x-requested-with': 'storefront',
+      },
     })
     expect(fetchMock).toHaveBeenNthCalledWith(3, paymentEndpoint, {
-      method: 'POST', cache: 'no-store', signal: expect.anything(), headers: new Headers({
-        authorization: `Bearer ${buyer.token}`, 'x-requested-with': 'storefront',
-      }),
+      method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal: expect.anything(), headers: {
+        'x-storefront-buyer': buyer.revision, 'x-requested-with': 'storefront',
+      },
     })
     expect(container.textContent).toContain('Оплата подтверждена')
     expect(container.textContent).not.toContain('Перейти к оплате')
@@ -338,8 +343,8 @@ describe('Покупка через агента', () => {
     expect(container.textContent).toContain('Возвращено: 350.35 RUB')
     expect(container.textContent).not.toContain('250.25')
 
-    await act(async () => setSession({ ...buyer, token: 'other-buyer' }))
-    expect(fetchMock.mock.calls[2][1].headers.get('authorization')).toBe('Bearer other-buyer')
+    await act(async () => setSession({ ...buyer, revision: 's'.repeat(22) }))
+    expect(fetchMock.mock.calls[2][1].headers['x-storefront-buyer']).toBe('s'.repeat(22))
     expect(container.textContent).toContain('Не удалось проверить оплату заказа')
     expect(container.textContent).not.toContain('Возвращено')
   })
@@ -352,7 +357,7 @@ describe('Покупка через агента', () => {
         ...(refund !== undefined && { refund_summary: refund }),
       }))
       await act(async () => root.render(<I18nProvider><CheckoutReturn orderId="guest-order" /></I18nProvider>))
-      expect(fetchMock.mock.calls[0][1].headers.has('authorization')).toBe(false)
+      expect(fetchMock.mock.calls[0][1].headers.authorization).toBeUndefined()
       expect(container.textContent).toContain('Оплата подтверждена')
       expect(container.textContent).not.toMatch(/Возвращено|Возврат в обработке|К оплате/)
     },

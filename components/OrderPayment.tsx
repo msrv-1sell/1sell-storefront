@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useBuyerToken } from '../lib/buyer-session'
+import { buyerFetch, useBuyerRevision } from '../lib/buyer-session'
 import { useI18n } from '../lib/i18n'
-import { readAcceptedSaleTermsVersion, type SaleTermsReceipt } from '../lib/sale-terms'
+import { readAcceptedSaleTermsVersion } from '../lib/sale-terms'
 import { getSession } from '../lib/session'
 import RefundSummary, { type RefundAmounts } from './RefundSummary'
 
@@ -68,7 +68,6 @@ type Props = {
   notFoundFallback?: ReactNode
   disabled?: boolean
   showSaleTermsVersion?: boolean
-  saleTermsReceipt?: SaleTermsReceipt
   signInHref?: string
   testPayment?: boolean
   allowCancel?: boolean
@@ -76,19 +75,19 @@ type Props = {
 }
 
 export default function OrderPayment(props: Props) {
-  const token = useBuyerToken()
-  if (token === undefined) return null
-  return <PaymentStatus key={JSON.stringify([props.orderId, token])} {...props} token={token} />
+  const revision = useBuyerRevision()
+  if (revision === undefined) return null
+  return <PaymentStatus key={JSON.stringify([props.orderId, revision])} {...props} revision={revision} />
 }
 
 function PaymentStatus({
-  orderId, notFoundFallback, disabled, showSaleTermsVersion, saleTermsReceipt, signInHref,
-  testPayment, allowCancel, onOrderCancelled, token,
-}: Props & { token: string | null }) {
+  orderId, notFoundFallback, disabled, showSaleTermsVersion, signInHref,
+  testPayment, allowCancel, onOrderCancelled, revision,
+}: Props & { revision: string | null }) {
   const { lang } = useI18n()
   const labels = copy[lang]
   const [payment, setPayment] = useState<Payment>()
-  const [acceptance, setAcceptance] = useState<{ version?: string; legacyResponse: boolean }>()
+  const [version, setVersion] = useState<string>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState<'readError' | 'startError' | 'cancelError' | 'cannotCancel'>()
   const [cancelled, setCancelled] = useState(false)
@@ -98,7 +97,7 @@ function PaymentStatus({
   const hasNotFoundFallback = notFoundFallback !== undefined
 
   const request = useCallback(async (action: 'check' | 'pay' | 'cancel', allowNotFoundFallback = false) => {
-    if (activeRequest.current || (action === 'cancel' && (getSession()?.token ?? null) !== token)) return
+    if (activeRequest.current || (action === 'cancel' && (getSession()?.revision ?? null) !== revision)) return
     const controller = new AbortController()
     activeRequest.current = controller
     const { signal } = controller
@@ -108,13 +107,11 @@ function PaymentStatus({
     setPayment(undefined)
     setNotFound(false)
     setSignInRequired(false)
-    if (action === 'check') setAcceptance(undefined)
+    if (action === 'check') setVersion(undefined)
     try {
-      const headers = new Headers({ 'x-requested-with': 'storefront' })
-      if (token) headers.set('authorization', `Bearer ${token}`)
       const path = action === 'cancel' ? 'cancel' : 'checkout/payment'
-      const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/${path}`, {
-        method: action === 'check' ? 'GET' : 'POST', headers, cache: 'no-store', signal,
+      const response = await buyerFetch(`/api/orders/${encodeURIComponent(orderId)}/${path}`, revision, {
+        method: action === 'check' ? 'GET' : 'POST', signal,
       })
       if (signal.aborted) return
       if (response.status === 404 && allowNotFoundFallback) {
@@ -124,7 +121,7 @@ function PaymentStatus({
       if (!response.ok) {
         if (response.status === 401) setSignInRequired(true)
         if (action === 'cancel' && response.status === 409) {
-          setAcceptance(undefined)
+          setVersion(undefined)
           setError('cannotCancel')
           return
         }
@@ -132,7 +129,7 @@ function PaymentStatus({
       }
       if (action === 'cancel') {
         const result = await response.json()
-        if (signal.aborted || (getSession()?.token ?? null) !== token) return
+        if (signal.aborted || (getSession()?.revision ?? null) !== revision) return
         if (result?.id !== orderId || result.status !== 'cancelled') throw new Error()
         setCancelled(true)
         onOrderCancelled?.()
@@ -143,10 +140,7 @@ function PaymentStatus({
       if (current.order_id !== orderId) throw new Error()
       setPayment(current)
       if (action === 'check' && showSaleTermsVersion) {
-        setAcceptance({
-          version: readAcceptedSaleTermsVersion(response.headers),
-          legacyResponse: !response.headers?.has('X-Sale-Terms-Version'),
-        })
+        setVersion(readAcceptedSaleTermsVersion(response.headers))
       }
       if (action === 'pay' && current.reservation_state === 'held' &&
           ['created', 'pending', 'requires_action'].includes(current.payment_status)) {
@@ -155,7 +149,7 @@ function PaymentStatus({
       }
     } catch {
       if (!signal.aborted) {
-        setAcceptance(undefined)
+        setVersion(undefined)
         setError(action === 'check' ? 'readError' : action === 'pay' ? 'startError' : 'cancelError')
       }
     } finally {
@@ -164,7 +158,7 @@ function PaymentStatus({
         setBusy(false)
       }
     }
-  }, [onOrderCancelled, orderId, showSaleTermsVersion, token])
+  }, [onOrderCancelled, orderId, showSaleTermsVersion, revision])
 
   useEffect(() => {
     // The card's fallback comes from the order read that preceded this first check.
@@ -180,7 +174,6 @@ function PaymentStatus({
   const canCancel = allowCancel && payment?.reservation_state === 'held' &&
     ['not_started', 'unavailable'].includes(payment.payment_status)
   const orderCancelled = cancelled || payment?.order_cancelled === true
-  const version = acceptance?.version ?? (acceptance?.legacyResponse ? saleTermsReceipt?.version : undefined)
   const statuses: Record<string, string> = labels.statuses
 
   if (notFound) return <>{notFoundFallback}</>
@@ -189,7 +182,6 @@ function PaymentStatus({
     <section>
       <h2 style={{ overflowWrap: 'anywhere' }}>{labels.heading}<bdi style={{ marginInlineStart: '0.2em' }}>{orderId}</bdi></h2>
       {(payment || cancelled) && version && <>
-        {saleTermsReceipt?.version === version && <p>{labels.seller} {saleTermsReceipt.seller}</p>}
         <p style={{ overflowWrap: 'anywhere' }}>{labels.terms} {version}</p>
       </>}
       {payment && <>

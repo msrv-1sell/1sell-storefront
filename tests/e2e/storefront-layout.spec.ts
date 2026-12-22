@@ -628,10 +628,11 @@ test('при переходе к агентскому расчёту и обно
   const quotePath = '/agent-checkout/quotes/synthetic-quote'
   await page.goto('/catalog')
   await expect(page.getByRole('contentinfo').getByRole('link', { name: privacyLabel })).toBeVisible()
-  await page.evaluate(() => {
-    localStorage.setItem('sf_session_v1', JSON.stringify({ token: 'synthetic-buyer-token', email: 'buyer@example.test' }))
-    document.body.dataset.testNavigation = 'client'
-  })
+  const revision = 'r'.repeat(22)
+  await page.context().addCookies([{ url: new URL(page.url()).origin.replace(/^http:/, 'https:'), name: '__Host-sf_buyer',
+    value: 'synthetic-buyer-token~' + revision, httpOnly: true, secure: true, sameSite: 'Lax' }])
+  await page.route('**/api/auth/session', route => route.fulfill({ json: { session: { email: 'buyer@example.test', revision } } }))
+  await page.evaluate(() => { document.body.dataset.testNavigation = 'client' })
 
   const navigate = (path: string) => page.evaluate(value => {
     const app = window as Window & { next: { router: { push: (url: string) => Promise<boolean> } } }

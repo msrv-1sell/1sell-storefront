@@ -7,4 +7,4 @@ export default withStore((req, res, store) => {
     return res.status(400).json({ error: 'Invalid grant ID' })
   }
   return forwardBuyerRequest(req, res, store, `agent-checkout/grants/${id}/revoke`, 'POST')
-})
+}, { buyerSession: true })

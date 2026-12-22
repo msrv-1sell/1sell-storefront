@@ -1,3 +1,4 @@
+import { establishBuyerSession } from '../../../lib/server/buyer-cookie'
 import { withStore } from '../../../lib/server/store-api'
 import { hasStorefrontCheckoutAdmission } from '../../../lib/server/sale-terms'
 
@@ -5,6 +6,7 @@ export default withStore(async (req, res, store) => {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' })
   }
+  if (req.headers['x-requested-with'] !== 'storefront') return res.status(403).end()
 
   const { email, password, action } = req.body ?? {}
 
@@ -26,13 +28,15 @@ export default withStore(async (req, res, store) => {
 
         // Проксируем запрос в Core API
         const loginResponse = await store.fetchCore(buildAuthPath('login'), {
-          method: 'POST',
+          method: 'POST', cache: 'no-store', redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password })
         })
 
         if (!loginResponse.ok) return res.status(loginResponse.status).json({ error: 'Login failed' })
-        return res.status(loginResponse.status).json(await loginResponse.json())
+        const revision = establishBuyerSession(res, await loginResponse.json())
+        if (!revision) return res.status(502).json({ error: 'Core session unavailable' })
+        return res.status(200).json({ session: { email, revision } })
 
       case 'register':
         if (!(await hasStorefrontCheckoutAdmission(store))) {
@@ -48,18 +52,21 @@ export default withStore(async (req, res, store) => {
 
         // Проксируем запрос регистрации в Core API
         const registerResponse = await store.fetchCore(buildAuthPath('register'), {
-          method: 'POST',
+          method: 'POST', cache: 'no-store', redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password })
         })
 
         if (!registerResponse.ok) return res.status(registerResponse.status).json({ error: 'Registration failed' })
-        return res.status(registerResponse.status).json(await registerResponse.json())
+        if (registerResponse.status === 202) return res.status(202).json({ status: 'confirmation_required' })
+        const registrationRevision = establishBuyerSession(res, await registerResponse.json())
+        if (!registrationRevision) return res.status(502).json({ error: 'Core session unavailable' })
+        return res.status(200).json({ session: { email, revision: registrationRevision } })
 
       case 'check_email':
         // Проверяем существование email через Core API
         const checkResponse = await store.fetchCore(buildAuthPath('check-email'), {
-          method: 'POST',
+          method: 'POST', cache: 'no-store', redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email })
         })

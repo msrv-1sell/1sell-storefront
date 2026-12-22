@@ -1,3 +1,4 @@
+import { legacyBindingHeader, legacyCheckoutBindingAvailable } from '../../../../../lib/server/on-prem-guest-result'
 import { prepareGuestOrderSession, validOrderId } from '../../../../../lib/server/guest-order-session'
 import { withStore } from '../../../../../lib/server/store-api'
 import { onPremCheckoutConnection, validOnPremOrderId } from '../../../../../lib/server/on-prem-checkout'
@@ -6,7 +7,6 @@ import { legalMode } from '../../../../../lib/server/store-legal'
 
 export default withStore(async (req, res, store) => {
   const onPremCheckout = onPremCheckoutConnection(store)
-  if (!store.hostname && onPremCheckout === undefined) return res.status(404).end()
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST')
     return res.status(405).end()
@@ -19,6 +19,10 @@ export default withStore(async (req, res, store) => {
   if (legalMode() !== 'pilot' && !(await storeSaleTerms(store)).terms) {
     return res.status(403).json({ error: 'store_legal_unavailable' })
   }
+  if (!store.hostname && onPremCheckout === undefined) {
+    if (!(await legacyCheckoutBindingAvailable(store, req.query.id))) return res.status(204).end()
+    res.setHeader(legacyBindingHeader, '1')
+  }
   if (!req.headers.authorization) prepareGuestOrderSession(req, res, store, req.query.id)
   return res.status(204).end()
-})
+}, { buyerSession: true })

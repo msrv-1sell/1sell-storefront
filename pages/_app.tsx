@@ -5,6 +5,7 @@ import { CartProvider, useCart } from "../lib/cart_context";
 import { ToastProvider } from "../lib/toast";
 import { I18nProvider, useI18n } from "../lib/i18n";
 import Head from "next/head";
+import { cleanupLegacyStorage } from "../lib/session";
 import { AppearanceProvider } from "../components/StoreAppearance";
 import { sendWebVital, setBrowserMonitoringAllowed } from "../lib/monitoring";
 import { isExistingOrderPage, storeComplaintsLabel } from "../lib/legal-publication";
@@ -14,6 +15,7 @@ import "../styles/storefront-home.css";
 
 export default function App({ Component, pageProps, router }: AppProps) {
   useEffect(() => {
+    cleanupLegacyStorage();
     const origin = process.env.NEXT_PUBLIC_STANDALONE_PWA_ORIGIN;
     if (!origin || window.location.protocol !== 'https:' || window.location.origin !== origin ||
         !('serviceWorker' in navigator)) return;
@@ -67,9 +69,7 @@ function OptionalServices() {
     setBrowserMonitoringAllowed(optionalFeaturesAllowed);
     return () => setBrowserMonitoringAllowed(false);
   }, [optionalFeaturesAllowed]);
-  return optionalFeaturesAllowed && process.env.NEXT_PUBLIC_CORE_API_BASE_URL
-    ? <Head><link rel="preconnect" href={process.env.NEXT_PUBLIC_CORE_API_BASE_URL} /></Head>
-    : null;
+  return null;
 }
 
 export function reportWebVitals(metric: NextWebVitalsMetric) {

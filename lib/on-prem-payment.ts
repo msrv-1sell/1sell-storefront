@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { buyerFetch } from './buyer-session'
 
 const method = z.enum(['on_receipt', 'bank_transfer'])
 const hours = z.number().int().min(1).max(720)
@@ -47,11 +48,8 @@ export function canCancelManualPayment(payment: OnPremPaymentDetails) {
   return payment.status === 'pending' && payment.reservation_state === 'active'
 }
 
-export async function readOrderManualPayment(id: string, token: string | null, signal: AbortSignal) {
-  const response = await fetch(`/api/orders/${encodeURIComponent(id)}/manual-payment`, {
-    headers: token ? { authorization: `Bearer ${token}` } : undefined,
-    cache: 'no-store', signal,
-  })
+export async function readOrderManualPayment(id: string, revision: string | null, signal: AbortSignal) {
+  const response = await buyerFetch(`/api/orders/${encodeURIComponent(id)}/manual-payment`, revision, { signal })
   if ([401, 403, 404].includes(response.status)) return { status: response.status }
   if (!response.ok) throw new Error('Manual payment unavailable')
   const result = orderManualPaymentSchema.parse(await response.json())

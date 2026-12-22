@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useCart } from '../lib/cart_context';
 import { formatSaleAmount, privacyPolicyLabels } from '../lib/sale-terms';
 import { useI18n } from '../lib/i18n';
-import { getSession, setSession as persistSession, Session, sessionEventName } from '../lib/session';
+import { useBuyerSession } from '../lib/buyer-session';
 import UserProfile from './UserProfile';
 import { AppearanceNavigation, useStoreAppearance } from './StoreAppearance';
 import { useStorePolicies } from './SaleTerms';
@@ -18,47 +18,13 @@ interface HeaderProps {
 
 const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true, className }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [session, setSessionState] = useState<Session>(null);
+  const session = useBuyerSession();
   const router = useRouter();
   const { cart } = useCart();
   const appearance = useStoreAppearance();
   const { t, lang } = useI18n();
   const { legal, privacy, pending } = useStorePolicies();
   const mayCollect = !pending && legal?.collectionAllowed !== false;
-
-  const updateSession = useCallback(() => {
-    setSessionState(getSession());
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    updateSession();
-
-    const sessionListener = (event: Event) => {
-      const custom = event as CustomEvent<{ session: Session | null }>;
-      if (custom.detail && 'session' in custom.detail) {
-        setSessionState(custom.detail.session ?? null);
-      } else {
-        updateSession();
-      }
-    };
-    const storageListener = (_event: StorageEvent) => updateSession();
-
-    window.addEventListener(sessionEventName, sessionListener as EventListener);
-    window.addEventListener('storage', storageListener);
-
-    return () => {
-      window.removeEventListener(sessionEventName, sessionListener as EventListener);
-      window.removeEventListener('storage', storageListener);
-    };
-  }, [updateSession]);
-
-  // Функция выхода
-  const handleLogout = () => {
-    persistSession(null);
-    setSessionState(null);
-  };
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -190,7 +156,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true, className }) =
           {session && !mayCollect ? (
             <Link href="/account#tab=orders">Мои заказы</Link>
           ) : session ? (
-            <UserProfile session={session} onLogout={handleLogout} />
+            <UserProfile session={session} />
           ) : (
             <Link href="/account" style={{
               textDecoration: 'none',

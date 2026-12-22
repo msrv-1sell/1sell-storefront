@@ -11,4 +11,4 @@ export default withStore((req, res, store) => {
   if (connection === undefined || !validOnPremOrderId(id)) return res.status(404).end()
   if (!connection) return res.status(503).json({ error: 'manual_payment_unavailable' })
   return serveOnPremOrderManualPayment(req, res, store, connection, id)
-})
+}, { buyerSession: true })

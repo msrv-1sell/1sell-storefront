@@ -23,7 +23,8 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { ApiResponseError, createOrder } from "../lib/api";
 import { useRouter } from "next/router";
 import { useCart } from "../lib/cart_context";
-import { getSession, setSession } from "../lib/session";
+import { getSession, refreshSession, setSession } from "../lib/session";
+import { buyerFetch } from "../lib/buyer-session";
 import { loginWithOtp } from "../lib/otp";
 import Header from "../components/Header";
 import CheckoutRecovery, { pendingCheckoutKey, savePendingCheckoutKey } from "../components/CheckoutRecovery";
@@ -109,8 +110,8 @@ type OrderPayload = Omit<components['schemas']['OrderCreateRequest'], 'sale_term
 };
 type CheckoutSubmission = {
   payload: OrderPayload;
-  seller?: string;
-  buyerToken: string | undefined;
+  buyerRevision: string | undefined;
+  legacyBinding: boolean;
 };
 const recipientFields = {
   name: { schema: recipientNameSchema, error: 'Укажите ФИО получателя' },
@@ -141,11 +142,12 @@ export default function CheckoutPage(props: CheckoutProps) {
   const protectedCheckout = Boolean(admission && props.saas);
   const [attempt, setAttempt] = useState<{ key: string; uncertain: boolean }>();
   const [deniedAtSubmit, setDeniedAtSubmit] = useState(false);
+  const [pendingSelfHosted, setPendingSelfHosted] = useState(false);
   useEffect(() => {
-    if (!protectedCheckout) return;
     const key = pendingCheckoutKey();
-    if (key) setAttempt(previous => previous ?? { key, uncertain: true });
-  }, [protectedCheckout]);
+    if (key && protectedCheckout) setAttempt(previous => previous ?? { key, uncertain: true });
+    if (key && !props.saas) setPendingSelfHosted(true);
+  }, [protectedCheckout, props.saas]);
 
   function updateAttempt(key?: string, uncertain = false) {
     savePendingCheckoutKey(key);
@@ -156,10 +158,16 @@ export default function CheckoutPage(props: CheckoutProps) {
   if (protectedCheckout && attempt && (attempt.uncertain || unavailable)) {
     return <><Header /><CheckoutRecovery orderKey={attempt.key} onRecovered={() => updateAttempt()} /></>;
   }
+  if (pendingSelfHosted) return <><Header /><section className="sf-container" style={{ paddingBlock: 24 }}>
+    <h1>Проверьте отправленный заказ</h1>
+    <p>Оформление могло завершиться. Проверьте раздел заказов или уточните статус у продавца перед новой отправкой.</p>
+    <p><a href="/account#tab=orders">Мои заказы</a></p>
+    <button type="button" onClick={() => { updateAttempt(); setPendingSelfHosted(false); }}>Начать новое оформление</button>
+  </section></>;
   if (unavailable) return <StoreUnavailable checkout={admission?.collectionAllowed} />;
   return <CheckoutForm {...props} saleTerms={legal ? terms : props.saleTerms}
     privacyNotice={legal ? privacy : props.privacyNotice}
-    onAttempt={protectedCheckout ? updateAttempt : undefined}
+    onAttempt={protectedCheckout || !props.saas ? updateAttempt : undefined}
     onAdmissionDenied={protectedCheckout ? () => setDeniedAtSubmit(true) : undefined} />;
 }
 
@@ -271,23 +279,23 @@ function CheckoutForm({
 
   // Auth note: если нет сессии, не редиректим, но показываем подсказку
   const [loggedIn, setLoggedIn] = useState<boolean>(false);
-  const [formBuyerToken, setFormBuyerToken] = useState<string | null>();
+  const [formBuyerRevision, setFormBuyerRevision] = useState<string | null>();
   const chooseSavedAddress = loggedIn && (!onPremCheckout || useSavedAddress);
   useEffect(() => {
-    try {
-      const s = getSession();
-      setLoggedIn(Boolean(onPremCheckout ? s?.token : s));
-      setFormBuyerToken(s?.token ?? null);
-      if (s?.email) setEmail(s.email);
-    } catch {
-      setLoggedIn(false);
-    }
-  }, [onPremCheckout]);
+    let active = true;
+    void refreshSession().then(session => {
+      if (!active) return;
+      setLoggedIn(Boolean(session));
+      setFormBuyerRevision(session?.revision ?? null);
+      if (session?.email) setEmail(session.email);
+    });
+    return () => { active = false; };
+  }, []);
 
   const loadAddresses = useCallback(
     async () => {
       const sessionData = getSession();
-      if (!sessionData?.token || (onPremCheckout && sessionData.token !== formBuyerToken)) {
+      if (!sessionData?.revision || sessionData.revision !== formBuyerRevision) {
         setAddresses([]);
         setSelectedAddressId(null);
         setAddressesError(null);
@@ -298,10 +306,7 @@ function CheckoutForm({
       setAddressesError(null);
 
       try {
-        const headers = new Headers({ accept: 'application/json' });
-        headers.set('authorization', `Bearer ${sessionData.token}`);
-
-        const response = await fetch('/api/account/addresses', { headers });
+        const response = await buyerFetch('/api/account/addresses', sessionData.revision, { headers: { accept: 'application/json' } });
         const text = await response.text();
         let data: any = null;
         if (text) {
@@ -317,7 +322,7 @@ function CheckoutForm({
           throw new Error(message);
         }
 
-        if (onPremCheckout && getSession()?.token !== sessionData.token) return;
+        if (getSession()?.revision !== sessionData.revision) return;
         const list = Array.isArray(data) ? data.map(normalizeUserAddress) : [];
         const sorted = list.sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default));
         setAddresses(sorted);
@@ -341,7 +346,7 @@ function CheckoutForm({
         setAddressesLoading(false);
       }
     },
-    [onPremCheckout, formBuyerToken],
+    [onPremCheckout, formBuyerRevision],
   );
 
   useEffect(() => {
@@ -360,7 +365,7 @@ function CheckoutForm({
       setAddressFormSubmitting(true);
       try {
         const sessionData = getSession();
-        if (!sessionData?.token || (onPremCheckout && sessionData.token !== formBuyerToken)) {
+        if (!sessionData?.revision || sessionData.revision !== formBuyerRevision) {
           throw new Error('Требуется авторизация для сохранения адреса');
         }
 
@@ -369,9 +374,7 @@ function CheckoutForm({
           accept: 'application/json',
           'content-type': 'application/json',
         });
-        headers.set('authorization', `Bearer ${sessionData.token}`);
-
-        const response = await fetch('/api/account/addresses', {
+        const response = await buyerFetch('/api/account/addresses', sessionData.revision, {
           method: 'POST',
           headers,
           body: JSON.stringify(payload),
@@ -395,7 +398,7 @@ function CheckoutForm({
         if (!created?.id || !['number', 'string'].includes(typeof created.id)) {
           throw new Error('Сервис не вернул идентификатор сохранённого адреса');
         }
-        if (onPremCheckout && getSession()?.token !== sessionData.token) return;
+        if (getSession()?.revision !== sessionData.revision) return;
         const saved = normalizeUserAddress(created);
         setAddresses(previous => [
           saved,
@@ -411,7 +414,7 @@ function CheckoutForm({
         setAddressFormSubmitting(false);
       }
     },
-    [onPremCheckout, formBuyerToken],
+    [onPremCheckout, formBuyerRevision],
   );
 
   const handleSelectAddress = useCallback((id: string) => {
@@ -420,17 +423,17 @@ function CheckoutForm({
     setError((prev) => (prev && prev.toLowerCase().includes('адрес') ? null : prev));
   }, []);
 
-  async function completeOrder({ payload, seller, buyerToken }: CheckoutSubmission, preserveCart = false) {
-    if (onPremCheckout && (getSession()?.token ?? null) !== (buyerToken ?? null)) {
+  async function completeOrder({ payload, buyerRevision, legacyBinding }: CheckoutSubmission, preserveCart = false) {
+    if ((getSession()?.revision ?? null) !== (buyerRevision ?? null)) {
       throw new Error('Сессия изменилась. Вернитесь к исходной сессии покупателя.');
     }
     let acceptedVersion: string | undefined;
     const order = await createOrder(payload, version => { acceptedVersion = version; },
-      onPremCheckout ? { buyerToken: buyerToken ?? null } : undefined);
-    if (onPremCheckout && (getSession()?.token ?? null) !== (buyerToken ?? null)) {
+      { buyerRevision: buyerRevision ?? null, legacyBinding });
+    if ((getSession()?.revision ?? null) !== (buyerRevision ?? null)) {
       throw new Error('Сессия изменилась. Вернитесь к исходной сессии покупателя.');
     }
-    if (preserveCart && order.id !== payload.id) throw new Error('Не удалось подтвердить номер отправленного заказа');
+    if (preserveCart && onPremCheckout && order.id !== payload.id) throw new Error('Не удалось подтвердить номер отправленного заказа');
     onAttempt?.();
     orderAttempt.current = null;
     setUnconfirmed(undefined);
@@ -439,18 +442,9 @@ function CheckoutForm({
     const target = saas
       ? `/checkout/return?order_id=${encodeURIComponent(oid)}`
       : `/order-status?id=${encodeURIComponent(oid)}`;
-    if (seller && acceptedVersion) {
-      try {
-        sessionStorage.setItem(`sale-terms:order:${oid}`, JSON.stringify({
-          version: acceptedVersion, seller, total: order.total,
-        }));
-      } catch {
-        // The order and its acceptance are already saved on the server.
-      }
-    }
-    if (!saas && !buyerToken && !payload.payment_method && (onPremCheckout || !seller || !acceptedVersion)) {
-      const receiptState = cancelled ? 'cancelled' : onPremCheckout && order.status === 'new' ? 'cancellable' : undefined;
-      saveCheckoutReceipt(order.id, order.total, receiptState);
+    if (!saas && !buyerRevision && !payload.payment_method) {
+      saveCheckoutReceipt({ id: oid, total: order.total ?? undefined, currency: order.currency ?? undefined,
+        saleTermsVersion: acceptedVersion, ...(cancelled && { cancelled: true }) });
     }
     if (preserveCart || cancelled) {
       setAcceptedOrder({ href: target, cartPreserved: true, cancelled });
@@ -538,7 +532,9 @@ function CheckoutForm({
   }
 
   async function handleSubmissionFailure(error: unknown, sent?: CheckoutSubmission) {
-    if (onPremCheckout && error instanceof ApiResponseError && paymentSettingsConflict(error.code)) {
+    if (error instanceof ApiResponseError && error.code === 'buyer_session_changed') {
+      setError('Сессия изменилась. Откройте оформление заново.');
+    } else if (onPremCheckout && error instanceof ApiResponseError && paymentSettingsConflict(error.code)) {
       setUnconfirmed(undefined);
       orderAttempt.current = null;
       await refreshPaymentOptions();
@@ -563,8 +559,8 @@ function CheckoutForm({
   }
 
   async function retryOrder() {
-    if (!unconfirmed || submittingOrder.current) return;
-    if (getSession()?.token !== unconfirmed.buyerToken) {
+    if (!unconfirmed || submittingOrder.current || !saas && !onPremCheckout && !unconfirmed.legacyBinding) return;
+    if (getSession()?.revision !== unconfirmed.buyerRevision) {
       setError("Для проверки заказа вернитесь к исходной сессии покупателя.");
       return;
     }
@@ -588,8 +584,8 @@ function CheckoutForm({
     setError(null);
     setStockUnavailable(false);
     setRecipientError(undefined);
-    const buyerToken = getSession()?.token;
-    if (onPremCheckout && (buyerToken ?? null) !== formBuyerToken) {
+    const buyerRevision = getSession()?.revision;
+    if ((buyerRevision ?? null) !== formBuyerRevision) {
       setError('Сессия изменилась. Откройте оформление заново.');
       return;
     }
@@ -689,7 +685,7 @@ function CheckoutForm({
       }
 
       const orderPayload: OrderPayload = {
-        id: orderAttempt.current ??= `web-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+        id: orderAttempt.current ??= `web-${Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')}`,
         status: 'new',
         channel: 'web',
         ...(carrier
@@ -724,28 +720,28 @@ function CheckoutForm({
         orderPayload.shipping_address_id = savedId;
         delete orderPayload.shipping;
       }
-      if ((saas || onPremCheckout) && !buyerToken) {
-        const response = await fetch(`/api/orders/${encodeURIComponent(orderPayload.id)}/checkout/session`, {
-          method: 'POST',
-          headers: { 'x-requested-with': 'storefront' },
-        });
+      let legacyBinding = false;
+      if (!buyerRevision || !saas && !onPremCheckout) {
+        const response = await buyerFetch(`/api/orders/${encodeURIComponent(orderPayload.id)}/checkout/session`, buyerRevision, { method: 'POST' });
         if (response.status === 403 && onAdmissionDenied) {
           onAdmissionDenied();
           return;
         }
+        if (response.status === 409) throw new ApiResponseError(409, 'buyer_session_changed');
         if (!response.ok) throw new Error('Не удалось подготовить гостевую сессию заказа');
+        legacyBinding = response.headers.get('x-storefront-legacy-binding') === '1';
       }
       if (carrier && quote && Date.parse(quote.expires_at) <= Date.now()) {
         delivery.invalidate('Срок расчёта истёк. Рассчитайте доставку заново.');
         return;
       }
-      const attempt = { payload: orderPayload, seller: terms?.seller.name, buyerToken };
+      const attempt = { payload: orderPayload, buyerRevision, legacyBinding };
       if (carrier) sentOrder = attempt;
       onAttempt?.(orderPayload.id);
       try {
         await completeOrder(attempt);
       } catch (error) {
-        if (onAttempt) {
+        if (onAttempt && saas) {
           if (!(error instanceof ApiResponseError) || error.status >= 500 || error.status === 408) {
             onAttempt(orderPayload.id, true);
             return;
@@ -758,6 +754,8 @@ function CheckoutForm({
         }
         if (!saas && (!(error instanceof ApiResponseError) || error.status >= 500 || error.status === 408)) {
           sentOrder = attempt;
+        } else if (!saas) {
+          onAttempt?.();
         }
         throw error;
       }
@@ -788,7 +786,7 @@ function CheckoutForm({
     try {
       const session = await loginWithOtp(email, otp);
       setSession(session);
-      setFormBuyerToken(session?.token ?? null);
+      setFormBuyerRevision(session.revision);
       setLoggedIn(true); setAuthMsg('Вход выполнен');
     } catch (err: any) { setError(String(err?.message || err)); }
     finally { setLoading(false); }
@@ -1216,7 +1214,9 @@ function CheckoutForm({
           {acceptedOrder
             ? <a href={acceptedOrder.href}>Открыть заказ</a>
             : unconfirmed
-            ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
+            ? (saas || onPremCheckout || unconfirmed.legacyBinding
+              ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
+              : <a href="/account#tab=orders">Проверить заказы или уточнить статус у продавца</a>)
             : <button type="submit" disabled={loading || checkingProviders || !canAct || !termsReady ||
                 (onPremCheckout && (!paymentOptions || !paymentMethod)) ||
                 (carrier && !carrierReady) || (needsAddress && chooseSavedAddress && (showNewAddressForm || addressesLoading))}

@@ -1,3 +1,4 @@
+import { setBuyerCookie } from './buyer-fixture'
 import { expect, test, type Locator } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -86,6 +87,9 @@ const core = createServer(async (req, res) => {
         input.otp_code !== '2222' || tenant !== 'shop-b') return json(401, {})
     return json(200, { access_token: buyerToken, refresh_token: 'synthetic-refresh-token' })
   }
+  if (path === '/api/v1/auth/me') return req.headers.authorization === `Bearer ${buyerToken}`
+    ? json(200, { email: otpLoginFixture ? 'synthetic@example.test' : 'buyer@example.test' })
+    : json(401, {})
   if (path === '/api/v1/account/orders') {
     if (req.headers.authorization !== `Bearer ${buyerToken}` || tenant !== 'shop-b') return json(401, {})
     return json(200, [{ id: orderId, status: 'new', total: 250, currency: 'RUB' }])
@@ -586,7 +590,7 @@ test('обычный и агентский checkout требуют действ�
     '/api/orders/synthetic/checkout/session', '/api/checkout/shipping/quote']) {
     expect((await request.post(shopA + path, { headers: { 'x-requested-with': 'storefront', authorization: `Bearer ${buyerToken}` }, data: {} })).status()).toBe(403)
   }
-  await page.evaluate(token => localStorage.setItem('sf_session_v1', JSON.stringify({ token, email: 'buyer@example.test' })), buyerToken)
+  await setBuyerCookie(page, new URL(page.url()).origin, buyerToken)
   await page.goto(shopA + '/agent-checkout/quotes/synthetic')
   await expect(page.getByText('Условия продажи для этого магазина недоступны.')).toBeVisible()
   await expect(page.getByRole('button', { name: /Подтвердить покупку/ })).toHaveCount(0)
@@ -665,7 +669,7 @@ test('отзыв допуска в Core убирает открытый checkout
   expect(existingCalls.slice(count).filter(call => call.startsWith('POST'))).toEqual([])
 
   confirmedQuote = true
-  await page.evaluate(token => localStorage.setItem('sf_session_v1', JSON.stringify({ token, email: 'buyer@example.test' })), buyerToken)
+  await setBuyerCookie(page, new URL(page.url()).origin, buyerToken)
   await page.goto(shopA + '/agent-checkout/quotes/synthetic')
   await expect(page.getByText('Покупка подтверждена.')).toBeVisible()
   await expect(page.getByText('Новые заказы по поручению сейчас недоступны.')).toBeVisible()
@@ -865,7 +869,10 @@ test('форма OTP открывает адресную книгу только
   expect((await booked).status()).toBe(200)
   await page.getByRole('button', { name: 'Адреса', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Адреса доставки' })).toBeVisible()
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('sf_session_v1') ?? '{}').token)).toBe(buyerToken)
+  expect(await page.evaluate(() => localStorage.getItem('sf_session_v1'))).toBeNull()
+  expect(await page.evaluate(() => document.cookie)).not.toContain(buyerToken)
+  expect((await page.context().cookies()).find(cookie => cookie.name === '__Host-sf_buyer'))
+    .toMatchObject({ httpOnly: true, secure: true, sameSite: 'Lax' })
   expect(existingCalls.slice(calls).filter(call => call === 'POST /api/v1/auth/login')).toHaveLength(2)
 })
 
@@ -885,7 +892,7 @@ test('SaaS-пилот сохраняет вход и checkout, закрывая 
   })
   await page.goto(shopA + '/account')
   await expect(page.locator('input[type=email]')).toBeVisible()
-  await page.evaluate(token => localStorage.setItem('sf_session_v1', JSON.stringify({ token, email: 'buyer@example.test' })), buyerToken)
+  await setBuyerCookie(page, new URL(page.url()).origin, buyerToken)
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Личный кабинет' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Платёжные методы' })).toHaveCount(0)

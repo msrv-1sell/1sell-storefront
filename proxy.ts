@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveStoreWithCore } from './lib/server/store-domain'
+import { buyerCookieName, readBuyerCookie } from './lib/server/buyer-cookie'
 import { SESSION_COOKIE_NAME, validateSessionToken } from './lib/server/session-token'
 import { canCollectStoreData, isExistingOrderApi, legalMode, legacyPaymentMethodsAllowed, storeUnavailableHtml } from './lib/server/store-legal'
 import { isExistingOrderPage } from './lib/legal-publication'
@@ -47,11 +48,12 @@ export async function proxy(request: NextRequest) {
   if (isApi) {
     const unavailable = ['/api/assistant', '/api/metrics/webvitals']
     const publicLegalState = path === '/api/meta/sale-terms' && request.method === 'GET'
+    const buyerSession = path === '/api/auth/session' && ['GET', 'DELETE'].includes(request.method)
     const existingOrder = Boolean(store.hostname) && isExistingOrderApi(path, request.method)
     const orderLogin = mode === 'required' && Boolean(store.hostname) &&
       path === '/api/auth/order-login' && request.method === 'POST'
     if (unavailable.includes(path) || path.startsWith('/api/payments/') ||
-        (!publicLegalState && !existingOrder && !orderLogin && !canCollectStoreData(store))) {
+        (!publicLegalState && !buyerSession && !existingOrder && !orderLogin && !canCollectStoreData(store))) {
       return legalDenied()
     }
     if (request.method !== 'GET' && /^\/api\/catalog\/products\/[^/]+\/reviews$/.test(path)) {
@@ -80,6 +82,9 @@ export async function proxy(request: NextRequest) {
     })
   }
 
+  // Only the shell is rendered here. The BFF and Core authorize order data.
+  if (path === '/orders' && readBuyerCookie(request.cookies.get(buyerCookieName)?.value)) return NextResponse.next()
+
   // Публичные маршруты, которые не требуют аутентификации
   const publicRoutes = [
     '/',
@@ -88,6 +93,8 @@ export async function proxy(request: NextRequest) {
     '/cart',
     '/checkout',
     '/order-status',
+    '/order-placed',
+    '/auth/signed-link',
     '/account',
     '/api/auth',
     '/api/catalog',
@@ -102,7 +109,7 @@ export async function proxy(request: NextRequest) {
     if (route === '/catalog') return pathname.startsWith('/catalog')
     if (route === '/product') return pathname.startsWith('/product')
     if (route === '/cart') return pathname.startsWith('/cart')
-    if (route === '/order-status') return pathname === '/order-status' || pathname === '/order-status/'
+    if (['/order-status', '/order-placed', '/auth/signed-link'].includes(route)) return path === route
     if (route === '/checkout') return pathname.startsWith('/checkout')
     if (route === '/account') return pathname.startsWith('/account')
     if (route === '/api/auth') return pathname.startsWith('/api/auth')

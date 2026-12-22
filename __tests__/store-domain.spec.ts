@@ -37,7 +37,7 @@ beforeEach(() => {
   upstream.mockReset()
   upstream.mockImplementation(async (_url, init) => {
     const host = new Headers(init?.headers).get('host')
-    return Response.json({ host, id: 'same-id' })
+    return Response.json({ host, id: 'same-id', access_token: 'core-issued-fixture' })
   })
 })
 
@@ -47,8 +47,8 @@ afterEach(() => {
 
 test.each(routes)('routes $path using only a verified Host', async ({ handler, path, request, publicData }) => {
   const requests = [
-    createMocks({ ...request, headers: { host: 'ALPHA.example.test.:443', 'x-tenant-id': 'beta', 'x-forwarded-host': beta } }),
-    createMocks({ ...request, headers: { host: beta, 'x-tenant-id': 'alpha', 'x-forwarded-host': alpha } }),
+    createMocks({ ...request, headers: { host: 'ALPHA.example.test.:443', 'x-tenant-id': 'beta', 'x-forwarded-host': beta, 'x-requested-with': 'storefront' } }),
+    createMocks({ ...request, headers: { host: beta, 'x-tenant-id': 'alpha', 'x-forwarded-host': alpha, 'x-requested-with': 'storefront' } }),
   ]
   await Promise.all(requests.map(({ req, res }) => handler(req, res)))
 
@@ -62,7 +62,12 @@ test.each(routes)('routes $path using only a verified Host', async ({ handler, p
     expect(headers.has('x-tenant-id')).toBe(false)
     expect(headers.has('x-forwarded-host')).toBe(false)
     expect(res.statusCode).toBe(200)
-    expect(res._getJSONData().host).toBe(hostname)
+    if (path === 'auth/login') {
+      expect(res._getJSONData()).toEqual({ session: { email: 'buyer@example.test', revision: expect.any(String) } })
+      expect(res._getData()).not.toContain('core-issued-fixture')
+    } else {
+      expect(res._getJSONData().host).toBe(hostname)
+    }
     if (publicData) {
       expect(res.getHeader('Vary')).toBe('Host')
       expect(res.getHeader('Cache-Control')).toMatch(/^public/)

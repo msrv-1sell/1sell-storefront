@@ -8,7 +8,7 @@ import type { GetServerSideProps } from 'next'
 import { useEffect, useState } from 'react'
 import Header from '../../../components/Header'
 import RefundSummary, { type RefundAmounts } from '../../../components/RefundSummary'
-import { buyerFetch, buyerLoginHref, orderHistoryLoginHref, useBuyerToken } from '../../../lib/buyer-session'
+import { buyerFetch, buyerLoginHref, orderHistoryLoginHref, useBuyerRevision } from '../../../lib/buyer-session'
 
 type Quote = {
   tenant_id: string
@@ -52,17 +52,17 @@ function paymentHref(purchase?: Purchase) {
   }
 }
 
-function PurchaseStatus({ endpoint, token, login, acceptedVersion, checkoutAllowed }: {
-  endpoint: string; token: string; login: string; acceptedVersion?: string; checkoutAllowed: boolean
+function PurchaseStatus({ endpoint, revision, login, acceptedVersion, checkoutAllowed }: {
+  endpoint: string; revision: string; login: string; acceptedVersion?: string; checkoutAllowed: boolean
 }) {
-  const [revision, setRevision] = useState(0)
+  const [retryCount, setRevision] = useState(0)
   const [result, setResult] = useState<{ purchase?: Purchase; status?: number; acceptedVersion?: string }>()
 
   useEffect(() => {
     const controller = new AbortController()
     async function load() {
       try {
-        const response = await buyerFetch(endpoint, token, { method: 'GET', signal: controller.signal })
+        const response = await buyerFetch(endpoint, revision, { method: 'GET', signal: controller.signal })
         const version = readAcceptedSaleTermsVersion(response.headers)
         const result = response.ok
           ? { purchase: await response.json(), acceptedVersion: version }
@@ -74,7 +74,7 @@ function PurchaseStatus({ endpoint, token, login, acceptedVersion, checkoutAllow
     }
     void load()
     return () => controller.abort()
-  }, [endpoint, token, revision])
+  }, [endpoint, revision, retryCount])
 
   const version = result?.acceptedVersion ?? acceptedVersion
   const purchase = result?.purchase
@@ -108,7 +108,7 @@ function PurchaseStatus({ endpoint, token, login, acceptedVersion, checkoutAllow
   )
 }
 
-function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string; login: string; saleTerms?: SaleTermsState }) {
+function BuyerQuote({ id, revision, login, saleTerms }: { id: string; revision: string; login: string; saleTerms?: SaleTermsState }) {
   const { legal, privacy } = useStorePolicies()
   const [acceptedTerms, setAcceptedTerms] = useState<string>()
   const [acceptedVersion, setAcceptedVersion] = useState<string>()
@@ -128,7 +128,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
     const controller = new AbortController()
     async function load() {
       try {
-        const response = await buyerFetch(endpoint, token, { signal: controller.signal })
+        const response = await buyerFetch(endpoint, revision, { signal: controller.signal })
         if (response.ok) {
           const data = await response.json()
           if (!controller.signal.aborted) {
@@ -145,7 +145,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
     }
     void load()
     return () => controller.abort()
-  }, [endpoint, token])
+  }, [endpoint, revision])
 
   const expiresAt = quote?.expires_at
   useEffect(() => {
@@ -163,7 +163,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
     setBusy(true)
     setStatus(undefined)
     try {
-      const response = await buyerFetch(endpoint + '/confirm', token, {
+      const response = await buyerFetch(endpoint + '/confirm', revision, {
         method: 'POST',
         ...(terms && {
           headers: { 'Content-Type': 'application/json' },
@@ -189,7 +189,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
       <>
         <p role="status">{error ? quoteError(error) : 'Загружаем расчёт…'}</p>
         {status === 401 && <a href={login}>Войти</a>}
-        {status === 410 && !quote && <PurchaseStatus endpoint={endpoint + '/purchase'} token={token} login={login} checkoutAllowed={checkoutAllowed} />}
+        {status === 410 && !quote && <PurchaseStatus endpoint={endpoint + '/purchase'} revision={revision} login={login} checkoutAllowed={checkoutAllowed} />}
       </>
     )
   }
@@ -225,7 +225,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
         <>
           {acceptedVersion && <p>Принята версия условий {acceptedVersion}</p>}
           <p>Покупка подтверждена.</p>
-          <PurchaseStatus endpoint={endpoint + '/purchase'} token={token} login={login} acceptedVersion={acceptedVersion} checkoutAllowed={checkoutAllowed} />
+          <PurchaseStatus endpoint={endpoint + '/purchase'} revision={revision} login={login} acceptedVersion={acceptedVersion} checkoutAllowed={checkoutAllowed} />
         </>
       ) : checkoutAllowed && !expired && status !== 409 && (
         <button type="button" onClick={confirm} disabled={busy || !canConfirm}>Подтвердить покупку на {amount(quote.total)}</button>
@@ -237,7 +237,7 @@ function BuyerQuote({ id, token, login, saleTerms }: { id: string; token: string
 type QuoteProps = StorePolicyProps & { id: string; saleTerms?: SaleTermsState }
 
 export default function QuotePage({ id, saleTerms }: QuoteProps) {
-  const token = useBuyerToken()
+  const revision = useBuyerRevision()
   const { legal, terms } = useStorePolicies()
   const login = legal?.checkoutAllowed === false ? orderHistoryLoginHref()
     : buyerLoginHref(`/agent-checkout/quotes/${encodeURIComponent(id)}`)
@@ -246,9 +246,9 @@ export default function QuotePage({ id, saleTerms }: QuoteProps) {
       <Header />
       <main style={{ maxWidth: 900, margin: '0 auto', padding: 16 }}>
         <h1>Подтверждение покупки</h1>
-        {token === undefined && <p>Загружаем расчёт…</p>}
-        {token === null && <p><a href={login}>Войдите</a>, чтобы открыть расчёт.</p>}
-        {token && <BuyerQuote key={JSON.stringify([id, token])} id={id} token={token} login={login} saleTerms={legal ? terms : saleTerms} />}
+        {revision === undefined && <p>Загружаем расчёт…</p>}
+        {revision === null && <p><a href={login}>Войдите</a>, чтобы открыть расчёт.</p>}
+        {revision && <BuyerQuote key={JSON.stringify([id, revision])} id={id} revision={revision} login={login} saleTerms={legal ? terms : saleTerms} />}
       </main>
     </>
   )

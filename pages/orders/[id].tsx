@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
 import OrderPayment, { isPaidOrRefunded } from '../../components/OrderPayment'
 import RefundSummary, { type RefundAmounts } from '../../components/RefundSummary'
-import { buyerFetch, buyerLoginHref, orderHistoryLoginHref, useBuyerToken } from '../../lib/buyer-session'
+import { buyerFetch, buyerLoginHref, orderHistoryLoginHref, useBuyerRevision } from '../../lib/buyer-session'
 import { useCart } from '../../lib/cart_context'
 import { readAcceptedSaleTermsVersion } from '../../lib/sale-terms'
 import { validOrderId } from '../../lib/server/guest-order-session'
@@ -35,8 +35,8 @@ async function readOrder(response: Response, orderId: string): Promise<Order> {
   return { ...data, id, saleTermsVersion: readAcceptedSaleTermsVersion(response.headers) }
 }
 
-function OrderDetails({ order, token, saas, onPremCheckout }: {
-  order: Order; token: string | null; saas: boolean; onPremCheckout: boolean
+function OrderDetails({ order, revision, saas, onPremCheckout }: {
+  order: Order; revision: string | null; saas: boolean; onPremCheckout: boolean
 }) {
   const { add } = useCart()
   const { lang } = useI18n()
@@ -47,13 +47,13 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
   const [manualPayment, setManualPayment] = useState<OnPremPaymentDetails>()
   const [manualStatus, setManualStatus] = useState<number>()
   const [accessLost, setAccessLost] = useState(false)
-  const managed = onPremCheckout && !!token && validOnPremOrderId(order.id)
+  const managed = onPremCheckout && !!revision && validOnPremOrderId(order.id)
 
   useEffect(() => {
-    if (!managed || !token || isCancelling || accessLost) return
+    if (!managed || !revision || isCancelling || accessLost) return
     const controller = new AbortController()
     const { signal } = controller
-    readOrderManualPayment(order.id, token, signal).then(result => {
+    readOrderManualPayment(order.id, revision, signal).then(result => {
       if (signal.aborted) return
       setManualPayment(result.payment)
       setManualStatus(result.status)
@@ -64,13 +64,13 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
       }
     })
     return () => controller.abort()
-  }, [managed, token, order.id, isCancelling, accessLost])
+  }, [managed, revision, order.id, isCancelling, accessLost])
 
   const items = currentOrder?.items || []
 
   const handleCancel = useCallback(async () => {
     const baseOrder = currentOrder
-    if (!token) return
+    if (!revision) return
 
     setIsCancelling(true)
     setCancelError(null)
@@ -79,7 +79,7 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
     setManualStatus(undefined)
 
     try {
-      const cancelResponse = await buyerFetch(`/api/orders/${encodeURIComponent(baseOrder.id)}/cancel`, token, { method: 'POST' })
+      const cancelResponse = await buyerFetch(`/api/orders/${encodeURIComponent(baseOrder.id)}/cancel`, revision, { method: 'POST' })
       const cancelText = await cancelResponse.text()
       let cancelPayload: any = null
 
@@ -106,7 +106,7 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
 
       let nextOrder: Order | null = null
       try {
-        const refreshResponse = await buyerFetch(`/api/orders/${encodeURIComponent(baseOrder.id)}`, token)
+        const refreshResponse = await buyerFetch(`/api/orders/${encodeURIComponent(baseOrder.id)}`, revision)
         if (refreshResponse.ok) {
           nextOrder = await readOrder(refreshResponse, baseOrder.id)
         }
@@ -128,12 +128,12 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
     } finally {
       setIsCancelling(false)
     }
-  }, [currentOrder, token, managed, saas, lang])
+  }, [currentOrder, revision, managed, saas, lang])
 
   const markCancelled = useCallback(() => {
     setCurrentOrder(previous => ({ ...previous, status: 'cancelled', payment_status: 'cancelled', payment_url: null }))
   }, [])
-  const legacyCancel = token && (managed
+  const legacyCancel = revision && (managed
     ? currentOrder.status === 'new' && (manualPayment ? canCancelManualPayment(manualPayment) : manualStatus === 404)
     : !saas || currentOrder.status === 'new') && <button onClick={handleCancel} disabled={isCancelling}>
       {isCancelling ? 'Отмена…' : 'Отменить'}
@@ -153,7 +153,7 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
       <div style={{ marginBottom: 12, color: '#555' }}>Статус: {currentOrder.status || '—'}; Сумма: {currentOrder.total ?? '—'} {currentOrder.currency}</div>
       {currentOrder.saleTermsVersion &&
         <p style={{ overflowWrap: 'anywhere' }}>Принята версия условий {currentOrder.saleTermsVersion}</p>}
-      {manualPayment ? <OnPremPaymentSummary details={manualPayment} lang={lang} /> : saas && token
+      {manualPayment ? <OnPremPaymentSummary details={manualPayment} lang={lang} /> : saas && revision
         ? <OrderPayment
           orderId={currentOrder.id}
           notFoundFallback={<>{paymentSummary}{legacyCancel}</>}
@@ -194,8 +194,8 @@ function OrderDetails({ order, token, saas, onPremCheckout }: {
   )
 }
 
-function LoadOrder({ id, token, guestToken, login, saas, onPremCheckout = false }: {
-  id: string; token: string | null; guestToken?: string; login: string; saas: boolean; onPremCheckout?: boolean
+function LoadOrder({ id, revision, guestToken, login, saas, onPremCheckout = false }: {
+  id: string; revision: string | null; guestToken?: string; login: string; saas: boolean; onPremCheckout?: boolean
 }) {
   const [order, setOrder] = useState<Order>()
   const [status, setStatus] = useState<number>()
@@ -208,7 +208,7 @@ function LoadOrder({ id, token, guestToken, login, saas, onPremCheckout = false 
       try {
         const response = guestToken
           ? await fetch(path + '?' + new URLSearchParams({ token: guestToken }), { cache: 'no-store', signal })
-          : await buyerFetch(path, token!, { signal })
+          : await buyerFetch(path, revision!, { signal })
         if (!response.ok) {
           if (!signal.aborted) setStatus(response.status)
           return
@@ -221,9 +221,9 @@ function LoadOrder({ id, token, guestToken, login, saas, onPremCheckout = false 
     }
     void load()
     return () => controller.abort()
-  }, [id, token, guestToken])
+  }, [id, revision, guestToken])
 
-  if (order) return <OrderDetails order={order} token={token} saas={saas} onPremCheckout={onPremCheckout} />
+  if (order) return <OrderDetails order={order} revision={revision} saas={saas} onPremCheckout={onPremCheckout} />
   if (status === 401 && !guestToken) return <p>Сессия истекла. <a href={login}>Войдите снова</a>.</p>
   if (status === 401 || status === 403 || status === 404) return <p>Заказ недоступен.</p>
   if (status) return <p>Не удалось загрузить заказ.</p>
@@ -232,17 +232,17 @@ function LoadOrder({ id, token, guestToken, login, saas, onPremCheckout = false 
 
 export default function OrderDetailsPage({ id, saas = false, orderHistoryOnly = false, onPremCheckout = false }: Props) {
   const router = useRouter()
-  const token = useBuyerToken()
+  const revision = useBuyerRevision()
   const guestToken = router.query.token
   const login = orderHistoryOnly ? orderHistoryLoginHref() : buyerLoginHref(`/orders/${encodeURIComponent(id)}`)
   if (!router.isReady) return <p>Загружаем заказ…</p>
   if (guestToken !== undefined) {
     if (typeof guestToken !== 'string' || !guestToken) return <p>Ссылка на заказ недействительна.</p>
-    return <LoadOrder key={JSON.stringify([id, guestToken])} id={id} guestToken={guestToken} token={null} login={login} saas={saas} />
+    return <LoadOrder key={JSON.stringify([id, guestToken])} id={id} guestToken={guestToken} revision={null} login={login} saas={saas} />
   }
-  if (token === undefined) return <p>Загружаем заказ…</p>
-  if (token === null) return <p><a href={login}>Войдите</a>, чтобы открыть заказ.</p>
-  return <LoadOrder key={JSON.stringify([id, token])} id={id} token={token} login={login}
+  if (revision === undefined) return <p>Загружаем заказ…</p>
+  if (revision === null) return <p><a href={login}>Войдите</a>, чтобы открыть заказ.</p>
+  return <LoadOrder key={JSON.stringify([id, revision])} id={id} revision={revision} login={login}
     saas={saas} onPremCheckout={onPremCheckout} />
 }
 

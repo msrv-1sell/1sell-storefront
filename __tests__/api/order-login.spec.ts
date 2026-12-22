@@ -32,7 +32,9 @@ test('uses only the host-scoped order login routes and drops the refresh token',
 
   const login = createMocks({ method: 'POST', headers, body: { action: 'verify', email, otp_code: '2222' } })
   await orderLogin(login.req, login.res)
-  expect(login.res._getJSONData()).toEqual({ session: { email, token: 'fixture-access' } })
+  expect(login.res._getJSONData()).toEqual({ session: { email, revision: expect.any(String) } })
+  expect(login.res._getData()).not.toContain('fixture-access')
+  expect(login.res.getHeader('Set-Cookie')).toMatch(/fixture-access~[^;]+; HttpOnly; SameSite=Lax;/)
   expect(login.res.getHeader('Cache-Control')).toBe('private, no-store')
   const observed = upstream.mock.calls.map(([url, init]) => ({
     url, host: new Headers(init?.headers).get('host'), body: JSON.parse(String(init?.body)),
