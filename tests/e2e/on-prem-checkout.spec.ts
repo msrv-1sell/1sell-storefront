@@ -406,6 +406,31 @@ test('order lookup and a long receipt fit narrow and wide screens in both langua
   }
 })
 
+test('older Core cannot resubmit a lost response without a proven replay contract', async ({ page }) => {
+  legacyBindingSupported = false
+  expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
+  await page.goto(origin + '/checkout')
+  await page.getByLabel('Имя', { exact: true }).fill('Синтетический покупатель')
+  await page.getByLabel('Email', { exact: true }).fill('buyer@example.test')
+  for (const [field, value] of [['Строка адреса', 'Учебная улица, 1'], ['Город', 'Тестоград'], ['Индекс', '000000'], ['Страна', 'RU']]) {
+    await page.getByPlaceholder(field, { exact: true }).fill(value)
+  }
+  await page.route(origin + '/api/orders', async route => {
+    const accepted = await route.fetch()
+    expect(accepted.status()).toBe(201)
+    expect(await accepted.text()).not.toContain(legacySecret)
+    await route.abort()
+  }, { times: 1 })
+  await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+  await expect(page.getByText(/Не оформляйте новый заказ до проверки/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Проверить отправку заказа' })).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Проверьте отправленный заказ' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Создать заказ' })).toHaveCount(0)
+  expect(checkoutKeys).toHaveLength(1)
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toMatch(/buyer@example|Учебная|order_id|price|total/)
+})
+
 test.describe('protected on-prem checkout', () => {
   test.beforeAll(async () => {
     await stopStorefront()
@@ -629,28 +654,3 @@ async function createProtectedOrder(page: import('@playwright/test').Page) {
   await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
   return response
 }
-
-test('older Core leaves only the live receipt and a lost response cannot be resubmitted', async ({ page }) => {
-  legacyBindingSupported = false
-  expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
-  await page.goto(origin + '/checkout')
-  await page.getByLabel('Имя', { exact: true }).fill('Синтетический покупатель')
-  await page.getByLabel('Email', { exact: true }).fill('buyer@example.test')
-  for (const [field, value] of [['Строка адреса', 'Учебная улица, 1'], ['Город', 'Тестоград'], ['Индекс', '000000'], ['Страна', 'RU']]) {
-    await page.getByPlaceholder(field, { exact: true }).fill(value)
-  }
-  await page.route(origin + '/api/orders', async route => {
-    const accepted = await route.fetch()
-    expect(accepted.status()).toBe(201)
-    expect(await accepted.text()).not.toContain(legacySecret)
-    await route.abort()
-  }, { times: 1 })
-  await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
-  await expect(page.getByText(/Не оформляйте новый заказ до проверки/)).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Проверить отправку заказа' })).toHaveCount(0)
-  await page.reload()
-  await expect(page.getByRole('heading', { name: 'Проверьте отправленный заказ' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Создать заказ' })).toHaveCount(0)
-  expect(checkoutKeys).toHaveLength(1)
-  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toMatch(/buyer@example|Учебная|order_id|price|total/)
-})

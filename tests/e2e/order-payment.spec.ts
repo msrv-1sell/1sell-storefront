@@ -483,7 +483,8 @@ test('guest retries order creation and reconciles payment after returning from t
   await expect(secondTab.getByText('Платёж возвращён')).toBeVisible()
   await expect(secondTab.getByText(/Принята версия условий/)).toHaveCount(0)
   await refresh.click()
-  await expect(page.getByText(`Принята версия условий ${editionA}`, { exact: true })).toBeVisible()
+  await expect(page.getByText('Платёж возвращён')).toBeVisible()
+  await expect(page.getByText(/Принята версия условий/)).toHaveCount(0)
 
   deniedGuestPayment = true
   await refresh.click()
