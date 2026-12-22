@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "1sell-storefront",
+  "version": "0.1.0",
+  "saas": true,
+  "self_hosted": true,
+  "ai_ready": true,
+  "storage": "core_only",
+  "additional_data": {
+    "ru": "Витрина обращается к Core через свой серверный API. Каталог, цены, остатки, учётные записи, корзины, заказы и платёжные статусы хранятся в Core. В браузере остаются данные сессии, язык и состояние интерфейса. SaaS требует настроенного домена и допуска Core. Доступность агентского оформления зависит от режима магазина.",
+    "en": "The storefront uses its server-side API to call Core. Core stores the catalog, prices, stock, accounts, carts, orders and payment status. The browser keeps session, language and UI state. SaaS requires a configured domain and Core admission. Agent-assisted checkout depends on the shop mode."
+  },
+  "on_switch": {
+    "ru": "При смене клиента с тем же магазином в Core товары и заказы сохраняются в Core. Оформление и доработки старого клиента перестанут показываться после переключения адреса. Браузерные данные новому клиенту могут быть недоступны.",
+    "en": "When switching clients for the same Core shop, products and orders stay in Core. The old client's design and customizations stop appearing once the address is switched. Browser state may be unavailable to the new client."
+  },
+  "on_expiry": {
+    "ru": "Само приложение бесплатно и не имеет отдельной подписки. При прекращении обслуживания Core или хостинга работа витрины может остановиться. Сохранность магазина определяется условиями Core и хостинга.",
+    "en": "The application is free and has no separate subscription. The storefront may stop working if Core or hosting service ends. Core and hosting terms govern retention of the shop."
+  },
+  "retention": {
+    "ru": "Смена клиента сама по себе не удаляет данные магазина из Core. Файлы изменённой витрины и её развёртывания хранит владелец или его хостинг. Сроки и ответственные за удаление при закрытии Core или хостинга зависят от договора и неизвестны приложению.",
+    "en": "Switching clients does not itself delete shop data from Core. The owner or hosting provider manages files for the customized storefront and its deployment. Deletion schedules and responsibilities when Core or hosting ends depend on their terms and are unknown to the application."
+  },
+  "export_instructions": {
+    "ru": "До смены или отключения сохраните свою копию изменённых файлов витрины. У приложения нет собственной выгрузки каталога и заказов. Если для ваших данных доступна отдельная выгрузка в Core или кабинете, сделайте её там до окончания доступа.",
+    "en": "Before switching or ending service, keep a copy of your modified storefront files. The application does not export the catalog or orders. If Core or the seller dashboard offers an export for your data, use it there before access ends."
+  }
+}
