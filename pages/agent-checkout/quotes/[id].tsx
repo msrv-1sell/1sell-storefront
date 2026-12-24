@@ -38,6 +38,7 @@ type Purchase = {
   payment_status: string
   next_action: { type: string; redirect_url?: string | null } | null
   refund_summary?: RefundAmounts | null
+  pickup_address?: string | null
 }
 
 function paymentHref(purchase?: Purchase) {
@@ -52,8 +53,8 @@ function paymentHref(purchase?: Purchase) {
   }
 }
 
-function PurchaseStatus({ endpoint, revision, login, acceptedVersion, checkoutAllowed }: {
-  endpoint: string; revision: string; login: string; acceptedVersion?: string; checkoutAllowed: boolean
+function PurchaseStatus({ endpoint, revision, login, acceptedVersion, checkoutAllowed, quoteExpired = false }: {
+  endpoint: string; revision: string; login: string; acceptedVersion?: string; checkoutAllowed: boolean; quoteExpired?: boolean
 }) {
   const [retryCount, setRevision] = useState(0)
   const [result, setResult] = useState<{ purchase?: Purchase; status?: number; acceptedVersion?: string }>()
@@ -79,12 +80,16 @@ function PurchaseStatus({ endpoint, revision, login, acceptedVersion, checkoutAl
   const version = result?.acceptedVersion ?? acceptedVersion
   const purchase = result?.purchase
   const redirect = paymentHref(purchase)
+  const pickup = result?.acceptedVersion && typeof purchase?.pickup_address === 'string'
+    ? purchase.pickup_address.trim() : undefined
   return (
     <section>
+      {version && result?.status !== 401 && result?.status !== 403 &&
+        <p>Принята версия условий {version}</p>}
       {!result && <p role="status">Проверяем статус покупки…</p>}
-      {result?.status === 404 && <p role="status">{checkoutAllowed
-        ? 'Ожидаем, когда агент оформит заказ.'
-        : 'Новые заказы по поручению сейчас недоступны.'}</p>}
+      {result?.status === 404 && <p role="status">{quoteExpired
+        ? 'Заказ по этому расчёту недоступен.'
+        : checkoutAllowed ? 'Ожидаем, когда агент оформит заказ.' : 'Новые заказы по поручению сейчас недоступны.'}</p>}
       {result?.status === 401 && <p role="status"><a href={login}>Войдите</a>, чтобы проверить покупку.</p>}
       {result?.status && result.status !== 401 && result.status !== 404 &&
         <p role="status">Не удалось проверить статус покупки. Попробуйте ещё раз.</p>}
@@ -94,9 +99,8 @@ function PurchaseStatus({ endpoint, revision, login, acceptedVersion, checkoutAl
             `Статус платежа: ${purchase.payment_status}`}</p>
           <RefundSummary summary={purchase.refund_summary} />
           {redirect && <p><a href={redirect} target="_blank" rel="noopener noreferrer">Перейти к оплате</a></p>}
-          {version && <>
-            <p>Заказ №{purchase.order_id} оформлен на условиях версии {version}</p>
-          </>}
+          <p>Заказ №{purchase.order_id}</p>
+          {pickup && <dl><dt>Адрес самовывоза</dt><dd style={{ overflowWrap: 'anywhere' }}>{pickup}</dd></dl>}
           <p><a href={`/orders/${encodeURIComponent(purchase.order_id)}`}>Открыть заказ</a></p>
         </>
       )}
@@ -149,10 +153,10 @@ function BuyerQuote({ id, revision, login, saleTerms }: { id: string; revision: 
 
   const expiresAt = quote?.expires_at
   useEffect(() => {
-    if (!expiresAt) return
+    if (!expiresAt || quote?.status !== 'pending') return
     const timeout = setTimeout(() => setExpired(true), Math.max(0, Date.parse(expiresAt) - Date.now()))
     return () => clearTimeout(timeout)
-  }, [expiresAt])
+  }, [expiresAt, quote?.status])
 
   async function confirm() {
     if (!quote || busy || !canConfirm) return
@@ -174,7 +178,10 @@ function BuyerQuote({ id, revision, login, saleTerms }: { id: string; revision: 
         const version = readAcceptedSaleTermsVersion(response.headers)
         if (version) setAcceptedVersion(version)
         setQuote(await response.json())
-      } else setStatus(response.status)
+      } else {
+        if (response.status === 409) setAcceptedTerms(undefined)
+        setStatus(response.status)
+      }
     } catch {
       setStatus(502)
     } finally {
@@ -182,14 +189,18 @@ function BuyerQuote({ id, revision, login, saleTerms }: { id: string; revision: 
     }
   }
 
-  const unavailable = status === 401 || status === 404 || status === 410
-  const error = status ?? (expired ? 410 : undefined)
-  if (unavailable || !quote) {
+  const quoteExpired = status === 410 || quote?.status === 'pending' && (
+    expired || !(Date.parse(quote.expires_at) > Date.now())
+  )
+  const denied = status === 401 || status === 403 || status === 404
+  const error = denied ? status : quoteExpired ? 410 : status
+  if (denied || quoteExpired || !quote) {
     return (
       <>
         <p role="status">{error ? quoteError(error) : 'Загружаем расчёт…'}</p>
         {status === 401 && <a href={login}>Войти</a>}
-        {status === 410 && !quote && <PurchaseStatus endpoint={endpoint + '/purchase'} revision={revision} login={login} checkoutAllowed={checkoutAllowed} />}
+        {error === 410 && <PurchaseStatus endpoint={endpoint + '/purchase'} revision={revision} login={login}
+          checkoutAllowed={checkoutAllowed} quoteExpired />}
       </>
     )
   }
@@ -208,12 +219,13 @@ function BuyerQuote({ id, revision, login, saleTerms }: { id: string; revision: 
         <dt>Товары</dt><dd>{amount(quote.subtotal)}</dd>
         <dt>Скидка</dt><dd>{amount(quote.discount)}</dd>
         <dt>Доставка</dt><dd>{amount(quote.delivery)}</dd>
-        {terms?.shipping?.pickup && <><dt>Адрес самовывоза</dt><dd>{terms.shipping.pickup}</dd></>}
+        {quote.status === 'pending' && terms?.shipping?.pickup &&
+          <><dt>Адрес самовывоза</dt><dd>{terms.shipping.pickup}</dd></>}
         <dt>Сборы</dt><dd>{amount(quote.fees)}</dd>
         <dt>Итого</dt><dd>{amount(quote.total)}</dd>
       </dl>
-      <p>Действует до {new Date(quote.expires_at).toLocaleString('ru-RU')}</p>
-      {checkoutAllowed && terms && quote.status === 'pending' && <>
+      {quote.status === 'pending' && <p>Действует до {new Date(quote.expires_at).toLocaleString('ru-RU')}</p>}
+      {checkoutAllowed && terms && quote.status === 'pending' && status !== 409 && <>
         <SellerTerms terms={terms} />
         {legal && privacy && <p><PrivacyPolicyLink notice={privacy} /></p>}
         <SaleTermsConsent accepted={accepted} onChange={value => setAcceptedTerms(value ? termsKey : undefined)} />
@@ -223,7 +235,6 @@ function BuyerQuote({ id, revision, login, saleTerms }: { id: string; revision: 
       {error && <p role="status">{quoteError(error)}</p>}
       {quote.status === 'confirmed' ? (
         <>
-          {acceptedVersion && <p>Принята версия условий {acceptedVersion}</p>}
           <p>Покупка подтверждена.</p>
           <PurchaseStatus endpoint={endpoint + '/purchase'} revision={revision} login={login} acceptedVersion={acceptedVersion} checkoutAllowed={checkoutAllowed} />
         </>

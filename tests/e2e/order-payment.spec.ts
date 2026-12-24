@@ -10,6 +10,9 @@ const agentOrderId = 'agent-web-order'
 const agentQuoteId = 'agent-quote'
 const editionA = 'Редакция А + № 1'
 const editionB = 'Редакция Б'
+const editionC = 'Редакция В'
+const pickupB = 'Пункт самовывоза по редакции Б'
+const pickupC = 'Пункт самовывоза по редакции В'
 const historicalOrders = { 'history-a': editionA, 'history-b': editionB, 'history-legacy': undefined }
 const historyBuyer = 'synthetic-history-buyer'
 const historyGuest = 'synthetic-history-guest'
@@ -39,6 +42,10 @@ let creationRequests = 0
 let buyerPaymentPosts = 0
 let buyerPaid = false
 let publishedEdition: string | null = null
+let agentQuoteState: 'confirmed' | 'pending' | 'expired' | 'past-deadline' = 'confirmed'
+let agentPurchaseVersion: string | undefined
+let agentPurchasePickup: string | undefined
+let agentConfirmations = 0
 let failedDetail = false
 let historyCancelled = false
 let onHistoryRead: ((id: string) => Promise<string>) | undefined
@@ -61,7 +68,10 @@ test.beforeAll(async () => {
             seller: { name: `Магазин ${publishedEdition}`, inn: '0000000000', registrationNumber: '0000000000000',
               address: 'Учебный адрес', email: 'seller@example.test' },
             documents: { offer: document('offer'), payment: document('payment'), delivery: document('delivery'), returns: document('returns') },
-            shipping: { pickup: 'Учебный самовывоз', delivery: { fee: '0.00', description: null } },
+            shipping: {
+              pickup: publishedEdition === editionB ? pickupB : publishedEdition === editionC ? pickupC : 'Учебный самовывоз',
+              delivery: { fee: '0.00', description: null },
+            },
           },
         })
       }
@@ -141,17 +151,32 @@ test.beforeAll(async () => {
     }
 
     const quotePath = `/api/v1/agent-checkout/quotes/${agentQuoteId}`
-    if ([quotePath, `${quotePath}/purchase`, `/api/v1/orders/${agentOrderId}`].includes(req.url ?? '')) {
-      if (req.headers.authorization !== `Bearer ${buyerToken}`) return json(401, {})
+    if ([quotePath, `${quotePath}/confirm`, `${quotePath}/purchase`, `/api/v1/orders/${agentOrderId}`].includes(req.url ?? '')) {
+      if (host !== '127.0.0.1' || req.headers.authorization !== `Bearer ${buyerToken}`) {
+        res.setHeader('X-Sale-Terms-Version', encodeURIComponent(editionB))
+        return json(req.headers.authorization ? 404 : 401, {})
+      }
+      if (req.url === `${quotePath}/confirm` && req.method === 'POST') {
+        agentConfirmations += 1
+        return json(409, {})
+      }
       if (req.method !== 'GET') return json(405, {})
-      if (req.url === quotePath) return json(200, {
-        tenant_id: 'test-shop', status: 'confirmed', items: [], currency: 'RUB',
-        subtotal: '1000.00', discount: '0.00', delivery: '0.00', fees: '0.00', total: '1000.00',
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      })
-      if (req.url === `${quotePath}/purchase`) return json(200, {
-        order_id: agentOrderId, payment_status: 'succeeded', next_action: null, refund_summary: partialRefund,
-      })
+      if (req.url === quotePath) {
+        if (agentQuoteState === 'expired') return json(410, {})
+        return json(200, {
+          tenant_id: 'test-shop', status: agentQuoteState === 'confirmed' ? 'confirmed' : 'pending',
+          items: [], currency: 'RUB', subtotal: '1000.00', discount: '0.00', delivery: '0.00',
+          fees: '0.00', total: '1000.00',
+          expires_at: new Date(Date.now() + (agentQuoteState === 'past-deadline' ? -60_000 : 60_000)).toISOString(),
+        })
+      }
+      if (req.url === `${quotePath}/purchase`) {
+        if (agentPurchaseVersion) res.setHeader('X-Sale-Terms-Version', encodeURIComponent(agentPurchaseVersion))
+        return json(200, {
+          order_id: agentOrderId, payment_status: 'succeeded', next_action: null, refund_summary: partialRefund,
+          pickup_address: agentPurchasePickup,
+        })
+      }
       return json(200, {
         id: agentOrderId, status: 'completed', total: 1000, currency: 'RUB', items: [],
         payment_status: 'succeeded', refund_summary: partialRefund,
@@ -248,6 +273,10 @@ test.afterAll(async () => {
 
 test.beforeEach(async ({ context, baseURL }) => {
   publishedEdition = null
+  agentQuoteState = 'confirmed'
+  agentPurchaseVersion = undefined
+  agentPurchasePickup = undefined
+  agentConfirmations = 0
   failedDetail = false
   historyCancelled = false
   onHistoryRead = undefined
@@ -538,6 +567,96 @@ test('agent purchase and its order card show the Core refund when storefront pay
   await expect(page.getByText('Возвращено: 250.25 RUB')).toHaveCount(1)
   await expect(page.getByText('Возврат в обработке: 100.10 RUB')).toHaveCount(1)
   await expect(page.getByText('Перейти к оплате')).toHaveCount(0)
+})
+
+for (const width of [390, 1440]) {
+  test(`agent checkout never applies a new pickup address to an existing order at ${width}px`, async ({ page, baseURL }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await setBuyerCookie(page, baseURL!, buyerToken)
+    const path = `/agent-checkout/quotes/${agentQuoteId}`
+    const checkout = page.locator('main').last()
+    const consent = checkout.getByRole('checkbox')
+    const confirm = checkout.getByRole('button', { name: /Подтвердить покупку на/ })
+    const order = checkout.getByRole('link', { name: 'Открыть заказ' })
+    agentQuoteState = 'pending'
+    publishedEdition = editionB
+    await page.goto(path)
+    await expect(checkout.getByText(pickupB)).toBeVisible()
+    await expect(confirm).toBeDisabled()
+    await consent.check()
+    await expect(confirm).toBeEnabled()
+
+    publishedEdition = editionC
+    const rejected = page.waitForResponse(response => response.url().endsWith(path + '/confirm'))
+    await confirm.click()
+    expect((await rejected).status()).toBe(409)
+    await expect(checkout.getByText(/Условия изменились/)).toBeVisible()
+    expect(agentConfirmations).toBe(0)
+
+    await page.reload()
+    await expect(checkout.getByText(pickupC)).toBeVisible()
+    await expect(checkout.getByText(pickupB)).toHaveCount(0)
+    await expect(consent).not.toBeChecked()
+    await expect(confirm).toBeDisabled()
+
+    agentPurchaseVersion = editionB
+    for (const state of ['confirmed', 'expired', 'past-deadline'] as const) {
+      agentQuoteState = state
+      await page.reload()
+      await expect(order).toHaveAttribute('href', `/orders/${agentOrderId}`)
+      await expect(checkout.getByText('Оплата подтверждена')).toBeVisible()
+      await expect(checkout.getByText(`Принята версия условий ${editionB}`, { exact: true })).toHaveCount(1)
+      await expect(checkout.getByText(pickupC)).toHaveCount(0)
+      await expect(checkout.getByText(pickupB)).toHaveCount(0)
+      await expect(consent).toHaveCount(0)
+      await expect(confirm).toHaveCount(0)
+      if (state !== 'confirmed') await expect(checkout.getByText('Срок действия расчёта истёк.')).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    }
+
+    agentPurchasePickup = pickupB
+    for (const state of ['confirmed', 'expired'] as const) {
+      agentQuoteState = state
+      await page.reload()
+      await expect(order).toHaveAttribute('href', `/orders/${agentOrderId}`)
+      await expect(checkout.getByText(pickupB)).toBeVisible()
+      await expect(checkout.getByText(pickupC)).toHaveCount(0)
+    }
+
+    agentQuoteState = 'confirmed'
+    agentPurchaseVersion = undefined
+    await page.reload()
+    await expect(order).toHaveAttribute('href', `/orders/${agentOrderId}`)
+    await expect(checkout.getByText(/Принята версия условий/)).toHaveCount(0)
+    await expect(checkout.getByText(pickupB)).toHaveCount(0)
+    await expect(checkout.getByText(pickupC)).toHaveCount(0)
+    expect(agentConfirmations).toBe(0)
+  })
+}
+
+test('agent purchase keeps its recorded terms and order private across the buyer and store boundary', async ({ page, baseURL, request }) => {
+  const path = `/agent-checkout/quotes/${agentQuoteId}`
+  const purchasePath = '/api' + path + '/purchase'
+  agentPurchaseVersion = editionB
+  publishedEdition = editionC
+  const guest = await request.get(baseURL! + purchasePath)
+  expect(guest.status()).toBe(401)
+  expect(guest.headers()['x-sale-terms-version']).toBeUndefined()
+  await page.goto(path)
+  await expect(page.locator('main').last().getByRole('link', { name: 'Войдите' })).toBeVisible()
+
+  await setBuyerCookie(page, baseURL!, historyBuyer)
+  await page.reload()
+  const checkout = page.locator('main').last()
+  await expect(checkout.getByText('Расчёт недоступен для этого покупателя.')).toBeVisible()
+  for (const address of [pickupB, pickupC]) await expect(checkout.getByText(address)).toHaveCount(0)
+  await expect(checkout.getByRole('link', { name: 'Открыть заказ' })).toHaveCount(0)
+  const wrongBuyer = await page.context().request.get(baseURL! + purchasePath)
+  expect(wrongBuyer.status()).toBe(404)
+  expect(wrongBuyer.headers()['x-sale-terms-version']).toBeUndefined()
+  const wrongStore = await request.get(otherStore + purchasePath, { headers: { authorization: `Bearer ${buyerToken}` } })
+  expect(wrongStore.status()).toBe(404)
+  expect(wrongStore.headers()['x-sale-terms-version']).toBeUndefined()
 })
 
 test('buyer sees the accepted edition after signing in and refreshing the order', async ({ page, context }) => {

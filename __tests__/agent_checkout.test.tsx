@@ -230,10 +230,18 @@ describe('Покупка через агента', () => {
   ])('показывает ответ Core %i при подтверждении обычным текстом', async (status, message) => {
     fetchMock.mockResolvedValueOnce(jsonResponse(200, quote))
       .mockResolvedValueOnce(jsonResponse(status, {}))
+    if (status === 410) fetchMock.mockResolvedValueOnce(jsonResponse(404, {}))
     await act(async () => root.render(<QuotePage id="quote-1" />))
     await act(async () => container.querySelector('button')!.click())
     expect(container.textContent).toContain(message)
-    expect(container.querySelector('button')).toBeNull()
+    expect(container.textContent).not.toContain('Подтвердить покупку')
+    if (status === 410) {
+      expect(fetchMock).toHaveBeenLastCalledWith(purchaseEndpoint, expect.objectContaining({ method: 'GET' }))
+      expect(container.textContent).toContain('Заказ по этому расчёту недоступен.')
+      expect(container.querySelector('a')).toBeNull()
+    } else {
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    }
   })
 
   it('открывает личный заказ по bearer и показывает состояние платежа', async () => {
