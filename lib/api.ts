@@ -4,6 +4,7 @@ import { z } from "zod";
 import fetch from "cross-fetch";
 import { getSession, refreshSession } from './session'
 import { paymentSettingsConflict } from './on-prem-payment'
+import { isInsufficientStockResponse } from './checkout-errors'
 
 import { readProductReviews, type ReviewsResponse } from './product-reviews';
 export { reviewSchema, reviewsResponseSchema, type Review, type ReviewsResponse } from './product-reviews';
@@ -368,7 +369,7 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(
     if (!res.ok) {
       if (checkout && [409, 422].includes(res.status)) {
         const data = await res.json().catch(() => null);
-        const code: unknown = data?.error;
+        const code: unknown = isInsufficientStockResponse(data) ? 'insufficient_stock' : data?.error;
         if (code === 'insufficient_stock' || code === 'buyer_session_changed' || paymentSettingsConflict(code)) throw new ApiResponseError(res.status, code);
       }
       throw new ApiResponseError(res.status);

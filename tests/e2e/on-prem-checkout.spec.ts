@@ -479,7 +479,8 @@ test.describe('protected on-prem checkout', () => {
     await expect(page.getByText('Оплата подтверждена')).toHaveCount(0)
   })
 
-  test('manual address and pickup use the same buyer, stock rejection preserves the cart', async ({ page }) => {
+  for (const width of [390, 1440]) test(`manual address, stock rejection and pickup use the same buyer at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
     expect((await page.request.post(origin + '/api/cart/items', { data: offer })).status()).toBe(201)
     await setBuyerCookie(page, origin, 'valid-protected-buyer')
     await page.goto(origin + '/checkout')
@@ -496,7 +497,10 @@ test.describe('protected on-prem checkout', () => {
 
     rejectStock = true
     await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+    await expect(page.locator('.checkout').getByRole('alert')).toContainText('На складе недостаточно товара')
     await expect(page.getByRole('link', { name: 'Проверить корзину' })).toHaveAttribute('href', '/cart')
+    await expect(page.getByRole('link', { name: 'Открыть заказ' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Проверить отправку заказа' })).toHaveCount(0)
     expect(protectedCalls).toHaveLength(1)
     expect(protectedCalls[0]).toMatchObject({
       buyer: 'Bearer valid-protected-buyer',

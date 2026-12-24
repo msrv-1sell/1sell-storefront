@@ -21,6 +21,7 @@ const committed = new Map<string, { submission: Submitted; amount: string }>()
 let cart = [offer]
 let quoteHttp = 200
 let orderHttp = 201
+let rejectStock = false
 let holdResponse: (() => void) | undefined
 let delayed = false
 let loseResponse = false
@@ -90,6 +91,8 @@ const core = createServer(async (req, res) => {
     const previous = committed.get(data.id)
     if (previous && JSON.stringify(previous.submission) !== JSON.stringify(submission)) return json(409, {})
     if (!previous) {
+      if (rejectStock) return json(422, { error: { code: 'insufficient_stock',
+        message: 'synthetic upstream diagnostic', details: { input: data.recipient_address } } })
       if (orderHttp !== 201) return json(orderHttp, { detail: { code: 'shipping_quote_invalid',
         input: data.recipient_address } })
       const estimate = estimates.get(data.shipping_quote_id)
@@ -128,6 +131,7 @@ test.beforeEach(async ({ context, baseURL }) => {
   cart = [offer]
   quoteHttp = 200
   orderHttp = 201
+  rejectStock = false
   delayed = false
   holdResponse = undefined
   loseResponse = false
@@ -151,6 +155,50 @@ async function checkout(page: Page) {
   await page.getByLabel('Имя', { exact: true }).fill('Синтетический покупатель')
   await page.getByLabel('Email', { exact: true }).fill('buyer@example.test')
   await page.getByRole('checkbox', { name: /Принимаю оферту/ }).check()
+}
+
+for (const [width, carrier] of [[390, false], [1440, true]] as const) {
+  test(`SaaS показывает недостаток остатка и сохраняет корзину при ширине ${width}`, async ({ page }) => {
+    rejectStock = true
+    deliveryMode = carrier ? 'door' : undefined
+    await page.setViewportSize({ width, height: 900 })
+    await checkout(page)
+    if (carrier) {
+      await page.getByRole('radio', { name: /СДЭК до двери/ }).check()
+      await page.getByLabel('Город доставки').selectOption('44')
+      await page.getByRole('button', { name: 'Рассчитать доставку' }).click()
+      await page.getByText('Доставка СДЭК 345,50 ₽').waitFor()
+      await page.getByLabel('Телефон получателя', { exact: true }).fill('+79990000000')
+      await page.getByLabel('Адрес получателя', { exact: true }).fill('Синтетический адрес для проверки')
+    } else {
+      await page.getByRole('radio', { name: 'Самовывоз' }).check()
+    }
+
+    const readsBeforeSubmit = providerReads
+    const response = page.waitForResponse(item =>
+      new URL(item.url()).pathname === '/api/orders' && item.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Создать заказ', exact: true }).click()
+    const rejected = await response
+    expect(rejected.status()).toBe(422)
+    if (carrier) expect(await rejected.json()).toEqual({ error: 'insufficient_stock' })
+    else expect(await rejected.json()).toMatchObject({ error: { code: 'insufficient_stock' } })
+    await expect(page.locator('.checkout').getByRole('alert')).toHaveText(
+      'Ошибка: На складе недостаточно товара. Проверьте количество в корзине.',
+    )
+    await expect(page.getByRole('link', { name: 'Открыть заказ' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Проверить отправку заказа' })).toHaveCount(0)
+    await expect(page.locator('.checkout-item-row')).toContainText(offer.title)
+    const checkCart = page.getByRole('link', { name: 'Проверить корзину', exact: true })
+    await expect(checkCart).toHaveAttribute('href', '/cart')
+    await checkCart.click()
+    await expect(page).toHaveURL(/\/cart$/)
+    await expect(page.getByText(offer.title)).toBeVisible()
+    expect(cart).toEqual([offer])
+    expect(submissions).toHaveLength(1)
+    expect(committed.size).toBe(0)
+    expect(paid).toBe(0)
+    expect(providerReads).toBe(readsBeforeSubmit)
+  })
 }
 
 for (const [width, longAccount] of [[320, false], [320, true], [390, false], [1440, true]] as const) {

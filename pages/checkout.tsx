@@ -538,7 +538,7 @@ function CheckoutForm({
       setUnconfirmed(undefined);
       orderAttempt.current = null;
       await refreshPaymentOptions();
-    } else if (onPremCheckout && error instanceof ApiResponseError && error.code === 'insufficient_stock') {
+    } else if (error instanceof ApiResponseError && error.code === 'insufficient_stock') {
       setUnconfirmed(undefined);
       orderAttempt.current = null;
       setStockUnavailable(true);

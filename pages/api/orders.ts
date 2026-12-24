@@ -5,6 +5,7 @@ import { guestOrderSessionHeader, readGuestOrderSession, saveGuestOrderSession, 
 import { withStore } from '../../lib/server/store-api'
 import { acceptsTerms, storeSaleTerms } from "../../lib/server/sale-terms";
 import { legalMode } from "../../lib/server/store-legal";
+import { isInsufficientStockResponse } from '../../lib/checkout-errors'
 
 export default withStore(async (req, res, store) => {
   const onPremCheckout = onPremCheckoutConnection(store);
@@ -80,7 +81,9 @@ export default withStore(async (req, res, store) => {
       body: req.method === "POST" ? JSON.stringify(body || {}) : undefined,
     });
     if (containsRecipientData && !upstream.ok) {
-      return res.status(upstream.status).json({ error: "order_create_rejected" });
+      const failure = [409, 422].includes(upstream.status) ? await upstream.json().catch(() => null) : null;
+      const error = isInsufficientStockResponse(failure) ? 'insufficient_stock' : 'order_create_rejected';
+      return res.status(upstream.status).json({ error });
     }
     const text = await upstream.text();
     if (upstream.status >= 400) return sendProxyResponse(res, upstream.status, text)
