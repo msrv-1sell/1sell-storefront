@@ -1353,6 +1353,10 @@ export interface components {
         client_secret?: string | null;
       }) | null;
     };
+    PurchaseReadResponse: components["schemas"]["AgentPurchase"] & {
+      /** @description Сохранённый адрес самовывоза именно этой покупки. Поле отсутствует без снимка самовывоза. */
+      pickup_address?: string;
+    };
     BuyerOrderSummary: {
       id: string;
       status: string;
@@ -3654,6 +3658,12 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+      /** @description Только при включённом тестовом режиме чеков по позициям. fiscal_refund_lines_required — для частичного возврата с чеком требуется выбор строк исходного чека. fiscal_refund_snapshot_unavailable — исходный режим чека нельзя подтвердить для автоматического частичного возврата. */
+      409: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
       /** @description Не прошла валидация тела запроса */
       422: {
         content: {
@@ -3991,8 +4001,13 @@ export interface operations {
     responses: {
       /** @description Успешный ответ */
       200: {
+        headers: {
+          /** @description Версия принятой редакции заказа в percent-encoded UTF-8. Заголовок отсутствует, если у заказа нет принятой редакции. */
+          "X-Sale-Terms-Version"?: string;
+          "Cache-Control": "no-store";
+        };
         content: {
-          "application/json": components["schemas"]["AgentPurchase"];
+          "application/json": components["schemas"]["PurchaseReadResponse"];
         };
       };
       /** @description unauthorized — требуется действительный токен указанного типа. */
