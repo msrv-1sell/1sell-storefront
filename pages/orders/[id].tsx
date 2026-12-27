@@ -17,7 +17,7 @@ import { onPremCheckoutConnection } from '../../lib/server/on-prem-checkout'
 import { OnPremPaymentSummary } from '../../components/OnPremPayment'
 import { canCancelManualPayment, readOrderManualPayment, validOnPremOrderId, type OnPremPaymentDetails } from '../../lib/on-prem-payment'
 import { useI18n } from '../../lib/i18n'
-import { formatOrderTotal } from '../../lib/money'
+import { formatOrderTotal, readMoney } from '../../lib/money'
 
 type Order = {
   id: string
@@ -47,6 +47,7 @@ function OrderDetails({ order, revision, saas, onPremCheckout, adapterMethods }:
   const { add } = useCart()
   const { lang } = useI18n()
   const [currentOrder, setCurrentOrder] = useState(order)
+  const orderMoney = readMoney(currentOrder.money)
   const [isCancelling, setIsCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<string | null>(null)
   const [cancelMessage, setCancelMessage] = useState<string | null>(null)
@@ -187,12 +188,17 @@ function OrderDetails({ order, revision, saas, onPremCheckout, adapterMethods }:
       </div>
       <h2 style={{ marginTop: 0 }}>Товары</h2>
       <ul style={{ listStyle: 'none', padding: 0 }}>
-        {items.map((it, idx) => (
-          <li key={idx} style={{ borderBottom: '1px solid #eee', padding: 8 }}>
-            <div>SKU: {it.sku || it.offer_id || '—'}</div>
-            <div>Кол-во: {it.qty ?? '—'} | Цена: {it.price ?? '—'}</div>
-          </li>
-        ))}
+        {items.map((it, idx) => {
+          const unitPrice = orderMoney && typeof it.price === 'number' && Number.isFinite(it.price)
+            ? `${it.price.toFixed(orderMoney.scale)} ${orderMoney.currency}`
+            : it.price ?? '—'
+          return (
+            <li key={idx} style={{ borderBottom: '1px solid #eee', padding: 8 }}>
+              <div>SKU: {it.sku || it.offer_id || '—'}</div>
+              <div>Кол-во: {it.qty ?? '—'} | Цена: {unitPrice}</div>
+            </li>
+          )
+        })}
       </ul>
       <a href="/account#tab=orders"><button>К заказам</button></a>
     </div>

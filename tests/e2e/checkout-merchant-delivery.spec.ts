@@ -60,7 +60,12 @@ const core = createServer(async (req, res) => {
     ]) : respond(401)
   }
   if (currentOrder && path === '/api/v1/orders/' + currentOrder && req.method === 'GET') {
-    return owner ? respond(200, { ...accepted, items: [] }) : respond(404)
+    const price = subtotal / (currency === 'RUB' ? 100 : 1)
+    return owner ? respond(200, { ...accepted, items: [{ ...offer, price }] }) : respond(404)
+  }
+  if (path === '/api/v1/orders/legacy-order') {
+    return owner ? respond(200, { id: 'legacy-order', status: 'new', total: 199.9, currency: 'RUB',
+      items: [{ ...offer, price: 199.9 }] }) : respond(404)
   }
   if (path === '/api/v1/cart') {
     res.setHeader('ETag', 'W/"1"')
@@ -206,6 +211,8 @@ for (const width of [390, 1440]) {
       await expect(heading).toBeVisible()
       await expect(page.getByText('Статус: new; Сумма: ' + total, { exact: true })).toBeVisible()
       await expect(page.getByText('Сумма заказа ' + total, { exact: true })).toBeVisible()
+      await expect(page.getByText('Кол-во: 1 | Цена: ' + (currency === 'RUB' ? '1500.00 RUB' : '1200 JPY'),
+        { exact: true })).toBeVisible()
       expect(await heading.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(await heading.evaluate(element => element.clientWidth))
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(readWidth)
     }
@@ -217,6 +224,8 @@ test('история сохраняет формат старого заказа
   await page.goto('/account')
   await expect(page.getByRole('link', { name: '#legacy-order' }).locator('..')).toHaveText('#legacy-order — new — 199.9 RUB')
   await expect(page.getByRole('link', { name: '#malformed-order-money' }).locator('..')).toHaveText('#malformed-order-money — new — 1200 JPY')
+  await page.getByRole('link', { name: '#legacy-order' }).click()
+  await expect(page.getByText('Кол-во: 1 | Цена: 199.9', { exact: true })).toBeVisible()
 })
 
 test('гость, отсутствующая адресная книга и чужой адрес не дают собственную доставку', async ({ context, page, baseURL }) => {
