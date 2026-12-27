@@ -67,6 +67,7 @@ type Props = {
   orderId: string
   notFoundFallback?: ReactNode
   disabled?: boolean
+  readOnly?: boolean
   showSaleTermsVersion?: boolean
   signInHref?: string
   testPayment?: boolean
@@ -81,7 +82,7 @@ export default function OrderPayment(props: Props) {
 }
 
 function PaymentStatus({
-  orderId, notFoundFallback, disabled, showSaleTermsVersion, signInHref,
+  orderId, notFoundFallback, disabled, readOnly, showSaleTermsVersion, signInHref,
   testPayment, allowCancel, onOrderCancelled, revision,
 }: Props & { revision: string | null }) {
   const { lang } = useI18n()
@@ -97,6 +98,7 @@ function PaymentStatus({
   const hasNotFoundFallback = notFoundFallback !== undefined
 
   const request = useCallback(async (action: 'check' | 'pay' | 'cancel', allowNotFoundFallback = false) => {
+    if (readOnly && action !== 'check') return
     if (activeRequest.current || (action === 'cancel' && (getSession()?.revision ?? null) !== revision)) return
     const controller = new AbortController()
     activeRequest.current = controller
@@ -158,7 +160,7 @@ function PaymentStatus({
         setBusy(false)
       }
     }
-  }, [onOrderCancelled, orderId, showSaleTermsVersion, revision])
+  }, [onOrderCancelled, orderId, readOnly, showSaleTermsVersion, revision])
 
   useEffect(() => {
     // The card's fallback comes from the order read that preceded this first check.
@@ -171,7 +173,7 @@ function PaymentStatus({
 
   const canPay = payment?.reservation_state === 'held' &&
     ['not_started', 'created', 'pending', 'requires_action'].includes(payment.payment_status)
-  const canCancel = allowCancel && payment?.reservation_state === 'held' &&
+  const canCancel = !readOnly && allowCancel && payment?.reservation_state === 'held' &&
     ['not_started', 'unavailable'].includes(payment.payment_status)
   const orderCancelled = cancelled || payment?.order_cancelled === true
   const statuses: Record<string, string> = labels.statuses
@@ -187,7 +189,7 @@ function PaymentStatus({
       {payment && <>
         {!isPaidOrRefunded(payment.payment_status) && <p>{canPay ? labels.due : labels.total} {payment.amount} {payment.currency}</p>}
         {!orderCancelled && <p role="status">{statuses[payment.payment_status] || payment.payment_status}</p>}
-        {canPay && testPayment && <p>{labels.testPayment}</p>}
+        {canPay && testPayment && !readOnly && <p>{labels.testPayment}</p>}
         {payment.payment_status === 'unavailable' && <p>{canCancel ? labels.unavailableCanCancel : labels.unavailableHelp}</p>}
         <RefundSummary summary={payment.refund_summary} />
       </>}
@@ -195,7 +197,7 @@ function PaymentStatus({
       {error && <p role="alert">{labels[error]}</p>}
       {signInRequired && signInHref && <p><a href={signInHref}>{labels.signIn}</a></p>}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        {canPay && <button disabled={busy || disabled} onClick={() => void request('pay')}>{labels.pay}</button>}
+        {canPay && !readOnly && <button disabled={busy || disabled} onClick={() => void request('pay')}>{labels.pay}</button>}
         {canCancel && <button disabled={busy || disabled} onClick={() => void request('cancel')}>{labels.cancel}</button>}
         <button disabled={busy || disabled} onClick={() => void request('check')}>{labels.check}</button>
       </div>

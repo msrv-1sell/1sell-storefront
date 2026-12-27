@@ -7,6 +7,7 @@ import { applyPromo, CartError } from "../lib/cart_client";
 import { useToast } from "../lib/toast";
 import Header from "../components/Header";
 import { useI18n } from "../lib/i18n";
+import { formatMoney } from "../lib/money";
 
 const copy = {
   ru: {
@@ -36,6 +37,7 @@ export default function CartPage() {
   const [discount, setDiscount] = useState<number>(0);
   const [promoLoading, setPromoLoading] = useState(false);
   const finalTotal = Math.max(0, total - discount);
+  const legacyPricing = cart.money === undefined;
 
   return (
     <>
@@ -58,7 +60,8 @@ export default function CartPage() {
               <div>
                 <div style={{ fontWeight: 600 }}>{i.title}</div>
                 {i.variantLabel && <div style={{ color: '#475569', fontSize: 14 }}>{i.variantLabel}</div>}
-                {typeof i.price === "number" ? <small>{i.price} ₽ {labels.each}</small> : null}
+                {legacyPricing && typeof i.price === "number" && <small>{i.price} ₽ {labels.each}</small>}
+                {!legacyPricing && i.unitMoney && <small>{formatMoney(i.unitMoney)} {labels.each}</small>}
               </div>
               <input
                 type="number"
@@ -71,14 +74,15 @@ export default function CartPage() {
                 disabled={isLoading}
               />
               <div className="cart-item-total">
-                {typeof i.price === "number" ? (i.price * i.qty).toFixed(2) : "—"} ₽
+                {legacyPricing ? `${typeof i.price === "number" ? (i.price * i.qty).toFixed(2) : "—"} ₽`
+                  : i.lineMoney ? formatMoney(i.lineMoney) : '—'}
               </div>
               <Button onClick={() => remove(i.productId)} disabled={isLoading}>
                 {isLoading ? labels.removing : labels.remove}
               </Button>
             </div>
           ))}
-          <div className="cart-promo">
+          {legacyPricing && <div className="cart-promo">
             <input 
               value={promo} 
               onChange={(e) => setPromo(e.target.value)} 
@@ -111,10 +115,12 @@ export default function CartPage() {
               {promoLoading ? labels.applying : labels.apply}
             </Button>
             {discount > 0 && <small style={{ color: '#16a34a' }}>{labels.discount}: {discount.toFixed(2)} ₽</small>}
-          </div>
+          </div>}
           <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid #e5e7eb", paddingTop: 12 }}>
             <div style={{ fontWeight: 600 }}>{labels.total}</div>
-            <div style={{ fontWeight: 700 }}>{finalTotal.toFixed(2)} ₽</div>
+            <div className="cart-total" style={{ fontWeight: 700 }}>
+              {legacyPricing ? `${finalTotal.toFixed(2)} ₽` : cart.money ? formatMoney(cart.money) : '—'}
+            </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end" }}>
             <Button onClick={() => clear()} disabled={isLoading}>{labels.clear}</Button>

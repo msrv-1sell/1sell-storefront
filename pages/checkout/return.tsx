@@ -1,8 +1,11 @@
 import type { GetServerSideProps } from 'next'
 import { storeCheckoutProviders } from '../../lib/server/checkout-providers'
+import { storefrontAdapterMethods } from '../../lib/server/checkout-adapters'
+import type { AdapterMethod } from '../../lib/checkout-adapters'
 import { createStoreApi } from '../../lib/server/store-api'
 import { resolveStoreWithCore } from '../../lib/server/store-domain'
 import OrderPayment from '../../components/OrderPayment'
+import AdapterOrderDetails from '../../components/AdapterOrderDetails'
 import Header from '../../components/Header'
 import { validOrderId } from '../../lib/server/guest-order-session'
 import { legalMode } from '../../lib/server/store-legal'
@@ -14,7 +17,7 @@ const copy = {
   en: { title: 'Order status', missing: 'Enter the order ID.' },
 }
 
-type Props = { orderId: string | null; testPayment?: boolean; canSignInForOrders?: boolean }
+type Props = { orderId: string | null; testPayment?: boolean; canSignInForOrders?: boolean; adapterMethods?: AdapterMethod[] | null }
 
 export const getServerSideProps: GetServerSideProps<Props> = async ({ req, res, query }) => {
   res.setHeader('Cache-Control', 'private, no-store')
@@ -22,24 +25,30 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({ req, res, 
   const store = await resolveStoreWithCore(req.headersDistinct?.host ?? req.headers.host)
   if (!store?.hostname) return { notFound: true }
   const orderId = validOrderId(query.order_id) ? query.order_id : null
-  const providers = orderId ? await storeCheckoutProviders(createStoreApi(store)) : null
-  return { props: { orderId, testPayment: providers?.payment === 'yookassa-test', canSignInForOrders: legalMode() === 'required' } }
+  const api = createStoreApi(store)
+  const adapterMethods = orderId ? await storefrontAdapterMethods(api) : null
+  const providers = orderId && adapterMethods === null ? await storeCheckoutProviders(api) : null
+  return { props: { orderId, adapterMethods, testPayment: providers?.payment === 'yookassa-test', canSignInForOrders: legalMode() === 'required' } }
 }
 
-export default function CheckoutReturn({ orderId, testPayment, canSignInForOrders }: Props) {
-  return <StorefrontOrderStatus key={orderId} orderId={orderId} testPayment={testPayment} canSignInForOrders={canSignInForOrders} />
+export default function CheckoutReturn(props: Props) {
+  return <StorefrontOrderStatus key={props.orderId} {...props} />
 }
 
-function StorefrontOrderStatus({ orderId: id, testPayment, canSignInForOrders }: Props) {
+function StorefrontOrderStatus({ orderId: id, testPayment, canSignInForOrders, adapterMethods = null }: Props) {
   const { lang } = useI18n()
   const labels = copy[lang]
+  const signInHref = canSignInForOrders ? orderHistoryLoginHref() : undefined
+  const payment = id ? <OrderPayment orderId={id} showSaleTermsVersion allowCancel testPayment={testPayment}
+    signInHref={signInHref} readOnly={adapterMethods !== null} /> : null
   return (
     <>
       <Header />
       <main style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
         <h1>{labels.title}</h1>
-        {id ? <OrderPayment orderId={id} showSaleTermsVersion allowCancel testPayment={testPayment}
-          signInHref={canSignInForOrders ? orderHistoryLoginHref() : undefined} /> : <p>{labels.missing}</p>}
+        {id && adapterMethods ? <AdapterOrderDetails orderId={id} methods={adapterMethods} legacy={payment}
+          signInHref={signInHref} showSaleTermsVersion />
+          : payment ?? <p>{labels.missing}</p>}
       </main>
     </>
   )

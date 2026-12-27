@@ -2,6 +2,7 @@ import type { GetServerSideProps } from "next";
 import type { components } from "../lib/generated/core";
 import { PrivacyPolicyLink, SaleTermsConsent, SellerTerms, StoreUnavailable, useStorePolicies } from "../components/SaleTerms";
 import { formatSaleAmount, type SaleTermsState, type StorePolicyProps } from "../lib/sale-terms";
+import { addMoney, formatMoney, sameMoney } from "../lib/money";
 import { saveCheckoutReceipt } from "../lib/checkout-receipt";
 import { legalMode, storePolicyProps } from "../lib/server/store-legal";
 import { storeSaleTerms } from "../lib/server/sale-terms";
@@ -10,6 +11,9 @@ import {
   recipientNameSchema, recipientPhoneSchema, shippingQuoteError, type CheckoutProviders,
 } from "../lib/checkout-providers";
 import { storeCheckoutProviders } from "../lib/server/checkout-providers";
+import { adapterChoiceKey, type AdapterMethod } from "../lib/checkout-adapters";
+import { quotePriceChanged } from "../lib/checkout-errors";
+import { storefrontAdapterMethods } from "../lib/server/checkout-adapters";
 import { useShippingQuote } from "../lib/hooks/useShippingQuote";
 import { createStoreApi } from "../lib/server/store-api";
 import { resolveStoreWithCore } from "../lib/server/store-domain";
@@ -102,6 +106,7 @@ type CheckoutProps = StorePolicyProps & {
   onPremCheckout?: boolean;
   manualPaymentOptions?: OnPremPaymentOptions | null;
   providers?: CheckoutProviders;
+  adapterMethods?: AdapterMethod[] | null;
 };
 type Fulfillment = 'delivery' | 'pickup' | 'carrier';
 type OrderPayload = Omit<components['schemas']['OrderCreateRequest'], 'sale_terms_acceptance'> & {
@@ -126,14 +131,16 @@ export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ re
   if (!store) return { notFound: true };
   const api = createStoreApi(store);
   const termsRequest = storeSaleTerms(api);
-  const providersRequest = legalMode() === 'pilot' ? storeCheckoutProviders(api)
-    : termsRequest.then(policy => policy.terms ? storeCheckoutProviders(api) : emptyCheckoutProviders);
   const connection = onPremCheckoutConnection(store);
-  const [saleTerms, providers, manualPaymentOptions] = await Promise.all([
-    termsRequest, providersRequest, readOnPremCheckoutOptions(connection),
+  const adapterRequest = legalMode() === 'pilot' ? storefrontAdapterMethods(api)
+    : termsRequest.then(policy => policy.terms ? storefrontAdapterMethods(api) : null);
+  const providersRequest = adapterRequest.then(async methods => methods === null &&
+    (legalMode() === 'pilot' || (await termsRequest).terms) ? storeCheckoutProviders(api) : emptyCheckoutProviders);
+  const [saleTerms, providers, manualPaymentOptions, adapterMethods] = await Promise.all([
+    termsRequest, providersRequest, readOnPremCheckoutOptions(connection), adapterRequest,
   ]);
   return { props: { saas: Boolean(store.hostname), onPremCheckout: connection !== undefined,
-    saleTerms, providers, manualPaymentOptions, ...storePolicyProps(store, saleTerms) } };
+    saleTerms, providers, manualPaymentOptions, adapterMethods, ...storePolicyProps(store, saleTerms) } };
 };
 
 export default function CheckoutPage(props: CheckoutProps) {
@@ -173,7 +180,7 @@ export default function CheckoutPage(props: CheckoutProps) {
 
 function CheckoutForm({
   saleTerms, privacyNotice, saas, onPremCheckout = false, providers = emptyCheckoutProviders, onAttempt, onAdmissionDenied,
-  manualPaymentOptions,
+  manualPaymentOptions, adapterMethods = null,
 }: CheckoutProps & {
   onAttempt?: (key?: string, uncertain?: boolean) => void;
   onAdmissionDenied?: () => void;
@@ -191,6 +198,10 @@ function CheckoutForm({
   const [useSavedAddress, setUseSavedAddress] = useState(false);
   const [deliveryChoice, setDeliveryChoice] = useState<Fulfillment>();
   const [carrierCity, setCarrierCity] = useState<number | null>(null);
+  const [adapterDestination, setAdapterDestination] = useState('');
+  const [recipientAddress, setRecipientAddress] = useState('');
+  const [adapterKey, setAdapterKey] = useState('');
+  const [refreshedAdapterMethods, setRefreshedAdapterMethods] = useState<AdapterMethod[]>();
   const [refreshedProviders, setRefreshedProviders] = useState<CheckoutProviders>();
   const [checkingProviders, setCheckingProviders] = useState(false);
   const [providerNotice, setProviderNotice] = useState<'disabled' | 'city' | 'mode' | 'unavailable'>();
@@ -199,10 +210,14 @@ function CheckoutForm({
   const terms = saleTerms?.terms;
   const options = saas || onPremCheckout ? terms?.shipping : undefined;
   const pickupAvailable = Boolean(options?.pickup || (onPremCheckout && !options));
-  const cdek = saas ? currentProviders.shipping.find(provider => provider.id === 'cdek' && provider.cities.length > 0) : undefined;
-  const deliveryMode = cdek?.delivery_mode ?? 'pickup_point';
+  const methods = refreshedAdapterMethods ?? adapterMethods;
+  const shippingMethods = methods?.filter(method => method.kind === 'shipping') ?? [];
+  const adapter = shippingMethods.find(method => adapterChoiceKey(method) === adapterKey);
+  const cdek = saas && methods === null
+    ? currentProviders.shipping.find(provider => provider.id === 'cdek' && provider.cities.length > 0) : undefined;
+  const deliveryMode = adapter?.deliveryMode ?? cdek?.delivery_mode ?? 'pickup_point';
   const fallback = options ? (options.delivery ? 'delivery' : 'pickup') : onPremCheckout ? 'delivery' : undefined;
-  const fulfillmentMethod = deliveryChoice === 'carrier' && cdek
+  const fulfillmentMethod = deliveryChoice === 'carrier' && (adapter || cdek)
     ? 'carrier'
     : deliveryChoice === 'pickup' && pickupAvailable
       ? 'pickup'
@@ -213,11 +228,27 @@ function CheckoutForm({
   const accepted = termsKey !== undefined && acceptedTerms === termsKey;
   const termsReady = !saleTerms?.required || accepted;
   const router = useRouter();
-  const { cart, clear, isLoading: cartLoading } = useCart();
-  const delivery = useShippingQuote(carrier ? carrierCity : null, cart.items, deliveryMode);
+  const { cart, clear, refresh: refreshCart, isLoading: cartLoading } = useCart();
+  const destination = deliveryMode === 'door' ? recipientAddress : adapterDestination;
+  const delivery = useShippingQuote(carrier ? carrierCity : null, cart.items, deliveryMode,
+    carrier ? adapter : undefined, carrier && adapter ? adapterDestination : '', carrier && adapter ? destination : '');
   const door = carrier && deliveryMode === 'door';
-  const collectsRecipient = carrier && (delivery.quote ? !!delivery.quote.delivery_mode : !!cdek?.delivery_mode);
-  const carrierReady = !!delivery.quote && (door || !!delivery.point);
+  const collectsRecipient = carrier && (Boolean(adapter) || (delivery.quote ? !!delivery.quote.delivery_mode : !!cdek?.delivery_mode));
+  const legacyPricing = cart.money === undefined && methods === null;
+  const checkoutSubtotal = legacyPricing
+    ? cart.total != null && formatSaleAmount(cart.total)
+    : cart.money && formatMoney(cart.money);
+  const adapterTotal = sameMoney(cart.money, delivery.quote?.subtotal_money) &&
+    sameMoney(addMoney(cart.money, delivery.quote?.money), delivery.quote?.total_money) ? delivery.quote?.total_money : undefined;
+  const carrierReady = !!delivery.quote && (door || !!delivery.point) && (!adapter || !!adapterTotal) && !cartLoading;
+  const baseDeliveryFee = fulfillmentMethod === 'delivery' ? options?.delivery?.fee : undefined;
+  // The existing sale settings price paid local delivery in RUB only.
+  const paidBaseDelivery = baseDeliveryFee !== undefined && /[1-9]/.test(baseDeliveryFee);
+  const baseFeeMatches = cart.money?.currency === 'RUB' && cart.money.scale === 2;
+  const baseTotal = !paidBaseDelivery ? cart.money : baseFeeMatches
+    ? addMoney(cart.money, { currency: 'RUB', scale: 2, minor_units: Number(baseDeliveryFee.replace('.', '')) })
+    : null;
+  const basePricingReady = carrier || legacyPricing || Boolean(baseTotal);
   useEffect(() => () => {
     providerRequest.current?.abort();
     providerRequest.current = null;
@@ -235,7 +266,6 @@ function CheckoutForm({
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [recipientAddress, setRecipientAddress] = useState("");
   const nameValid = collectsRecipient ? recipientNameSchema.safeParse(name).success : name.trim().length >= 2;
   const visibleError = error ?? (recipientError && recipientFields[recipientError].error);
   const [line1, setLine1] = useState("");
@@ -471,6 +501,34 @@ function CheckoutForm({
     setProviderNotice(undefined);
     let updated: CheckoutProviders | undefined;
     const timeout = setTimeout(() => request.abort(), 5_000);
+    if (methods !== null) {
+      try {
+        const response = await fetch('/api/checkout/adapters', { cache: 'no-store', signal: request.signal });
+        if (!response.ok) throw new Error();
+        const data = await response.json() as { methods?: AdapterMethod[] | null };
+        if (providerRequest.current !== request) return;
+        const next = Array.isArray(data.methods) ? data.methods : [];
+        setRefreshedAdapterMethods(next);
+        if (!next.some(method => adapterChoiceKey(method) === adapterKey)) {
+          delivery.cancel();
+          setAdapterKey('');
+          if (adapterKey) setProviderNotice('disabled');
+        }
+      } catch {
+        if (providerRequest.current !== request) return;
+        delivery.cancel();
+        setRefreshedAdapterMethods([]);
+        setAdapterKey('');
+        setProviderNotice('unavailable');
+      } finally {
+        clearTimeout(timeout);
+        if (providerRequest.current === request) {
+          providerRequest.current = null;
+          setCheckingProviders(false);
+        }
+      }
+      return;
+    }
     try {
       const response = await fetch('/api/checkout/providers', { cache: 'no-store', signal: request.signal });
       if (response.ok) updated = checkoutProvidersSchema.parse(await response.json());
@@ -501,7 +559,7 @@ function CheckoutForm({
   }
 
   async function calculateDelivery() {
-    const status = await delivery.calculate();
+    const status = await delivery.calculate(adapter ? { current: cart.money, refresh: refreshCart } : undefined);
     if (status === 409 || status === 422) await refreshCheckoutProviders();
   }
 
@@ -543,6 +601,11 @@ function CheckoutForm({
       orderAttempt.current = null;
       setStockUnavailable(true);
       setError('На складе недостаточно товара. Проверьте количество в корзине.');
+    } else if (adapter && error instanceof ApiResponseError && error.status === 409 && error.code === quotePriceChanged) {
+      setUnconfirmed(undefined);
+      orderAttempt.current = null;
+      delivery.invalidate('Цены изменились. Рассчитайте доставку заново и проверьте новую сумму перед оформлением.');
+      await refreshCart();
     } else if (saas && sent && error instanceof ApiResponseError && [409, 422].includes(error.status)) {
       setUnconfirmed(undefined);
       delivery.invalidate(shippingQuoteError(error.status));
@@ -595,7 +658,7 @@ function CheckoutForm({
     }
     
     // Берем товары из корзины
-    if (cartLoading) return;
+    if (cartLoading || !basePricingReady) return;
     if (cart.items.length === 0) {
       setError("Корзина пуста. Добавьте товары в корзину для оформления заказа.");
       return;
@@ -625,7 +688,7 @@ function CheckoutForm({
     const quote = delivery.quote;
     const point = delivery.point;
     if (carrier && (!quote || !carrierReady || Date.parse(quote.expires_at) <= Date.now())) {
-      setError(door ? "Рассчитайте доставку СДЭК" : "Рассчитайте доставку СДЭК и выберите пункт выдачи");
+      setError(door ? "Рассчитайте доставку" : "Рассчитайте доставку и выберите пункт выдачи");
       return;
     }
     if (collectsRecipient && !recipientPhoneSchema.safeParse(phone).success) {
@@ -859,7 +922,7 @@ function CheckoutForm({
           'Загрузка корзины…'
         ) : (
           <>
-            <span>Товаров: {cart.items.length}{cart.total != null ? `, сумма: ${formatSaleAmount(cart.total)}` : ''}</span>
+            <span>Товаров: {cart.items.length}{checkoutSubtotal ? `, сумма: ${checkoutSubtotal}` : ''}</span>
             {cart.items.length > 0 && (
               <button type="button" onClick={() => void clear()} disabled={loading || !!unconfirmed}>Очистить корзину</button>
             )}
@@ -878,19 +941,20 @@ function CheckoutForm({
                   <div style={{ fontWeight: 600 }}>{i.title}</div>
                   {i.variantLabel && <small style={{ color: '#6b7280' }}>{i.variantLabel}</small>}
                 </div>
-                <div>{typeof i.price === 'number' ? formatSaleAmount(i.price) : '—'}</div>
+                <div>{legacyPricing ? typeof i.price === 'number' ? formatSaleAmount(i.price) : '—'
+                  : i.unitMoney ? formatMoney(i.unitMoney) : '—'}</div>
                 <div>x {i.qty}</div>
               </li>
             ))}
           </ul>
         </div>
       )}
-      {(options || cdek || onPremCheckout) && <fieldset className="checkout-fulfillment" disabled={loading || !!unconfirmed || checkingProviders}>
+      {(options || cdek || shippingMethods.length > 0 || onPremCheckout) && <fieldset className="checkout-fulfillment" disabled={loading || !!unconfirmed || checkingProviders}>
         <legend>Способ получения</legend>
         {(!options || options.delivery) && <div>
           <label><input type="radio" name="fulfillment" checked={needsAddress}
             onChange={() => { delivery.cancel(); setDeliveryChoice('delivery'); }} /> Доставка по адресу
-            {options?.delivery && <> · {formatSaleAmount(options.delivery.fee)}</>}
+            {(legacyPricing || baseFeeMatches) && options?.delivery && <> · {formatSaleAmount(options.delivery.fee)}</>}
           </label>
           {options?.delivery?.description && <p>{options.delivery.description}</p>}
         </div>}
@@ -902,17 +966,36 @@ function CheckoutForm({
         {cdek && !checkingProviders && <label><input type="radio" name="fulfillment" checked={carrier}
           onChange={() => setDeliveryChoice('carrier')} /> {deliveryMode === 'door'
           ? 'СДЭК до двери · тестовая доставка' : 'СДЭК в пункт выдачи · тестовая доставка'}</label>}
-        {carrier && cdek && !checkingProviders && <div className="checkout-carrier">
-          <label htmlFor="cdek-city">Город доставки</label>
+        {shippingMethods.map(method => {
+          const key = adapterChoiceKey(method);
+          return <div key={key}><label><input type="radio" name="fulfillment" value={key} checked={carrier && adapterKey === key}
+            disabled={!!cart.money && cart.money.currency !== method.currency}
+            onChange={() => { delivery.cancel(); setAdapterKey(key); setDeliveryChoice('carrier'); }} />
+            {' '}{method.title} · {method.profileTitle}{method.mode === 'test' ? ' · тестовый режим' : ''}
+          </label></div>;
+        })}
+        {carrier && (adapter || cdek) && !checkingProviders && <div className="checkout-carrier">
+          {adapter ? <><label htmlFor="adapter-locality">Город или район доставки</label>
+            <input id="adapter-locality" value={adapterDestination} maxLength={255} onChange={event => {
+              delivery.cancel();
+              setAdapterDestination(event.target.value);
+            }} />
+            {door && <><label htmlFor="adapter-destination">Адрес получателя</label>
+              <input id="adapter-destination" value={recipientAddress} maxLength={255} autoComplete="off" onChange={event => {
+                delivery.cancel();
+                setRecipientAddress(event.target.value);
+                clearRecipientError('address', event.target.value);
+              }} /></>}
+          </> : <><label htmlFor="cdek-city">Город доставки</label>
           <select id="cdek-city" value={carrierCity ?? ''} onChange={event => {
             delivery.cancel();
             setCarrierCity(event.target.value ? Number(event.target.value) : null);
           }}>
             <option value="">Выберите город</option>
-            {cdek.cities.map(city => <option key={city.code} value={city.code}>{city.name}</option>)}
-          </select>
+            {cdek?.cities.map(city => <option key={city.code} value={city.code}>{city.name}</option>)}
+          </select></>}
           <div className="checkout-carrier-actions">
-            <button type="button" disabled={!canAct || carrierCity === null || delivery.busy}
+            <button type="button" disabled={!canAct || (adapter ? !adapterDestination.trim() || !destination.trim() : carrierCity === null) || delivery.busy}
               onClick={() => void calculateDelivery()}>
               {delivery.busy ? 'Рассчитываем доставку…' : delivery.quote ? 'Пересчитать доставку' : 'Рассчитать доставку'}
             </button>
@@ -931,14 +1014,15 @@ function CheckoutForm({
               </select>
               {delivery.point && <p className="checkout-pickup-address" aria-live="polite">{delivery.point.address}</p>}
             </>}
-            <p>Доставка СДЭК {formatSaleAmount(delivery.quote.fee, delivery.quote.currency)}</p>
+            <p>{adapter ? `Доставка ${delivery.quote.fee} ${delivery.quote.currency}`
+              : `Доставка СДЭК ${formatSaleAmount(delivery.quote.fee, delivery.quote.currency)}`}</p>
             <p>Срок доставки — {formatShippingWindow(delivery.quote.min_days, delivery.quote.max_days)}</p>
           </>}
         </div>}
       </fieldset>}
       {checkingProviders && <p role="status">Обновляем способы доставки и оплаты…</p>}
       {providerNotice === 'disabled' && !checkingProviders &&
-        <p role="status">СДЭК больше недоступен. Выберите другой способ получения.</p>}
+        <p role="status">{methods === null ? 'СДЭК больше недоступен' : 'Этот способ доставки больше недоступен'}. Выберите другой способ получения.</p>}
       {providerNotice === 'city' && !checkingProviders &&
         <p role="status">Доставка СДЭК в выбранный город больше недоступна. Выберите другой город или способ получения.</p>}
       {providerNotice === 'mode' && !checkingProviders &&
@@ -985,7 +1069,7 @@ function CheckoutForm({
             }}
             style={{ width: '100%', padding: 8, borderColor: recipientError === 'phone' ? '#b00' : undefined }} />
         </div>
-        {door && <div style={{ gridColumn: '1 / -1' }}>
+        {door && !adapter && <div style={{ gridColumn: '1 / -1' }}>
           <label htmlFor="cdek-recipient-address" style={{ display: 'block', fontWeight: 600 }}>Адрес получателя</label>
           <input id="cdek-recipient-address" value={recipientAddress} maxLength={255} autoComplete="off"
             onChange={event => {
@@ -1181,12 +1265,15 @@ function CheckoutForm({
         </div>}
       </section>
       <form onSubmit={submit}>
-        {carrier && delivery.quote && cart.total != null &&
+        {carrier && adapter && delivery.quote && (adapterTotal
+          ? <p>Итого с доставкой {formatMoney(adapterTotal)}</p>
+          : <p role="status">Не удалось сверить сумму товаров и доставки. Проверьте корзину и рассчитайте доставку заново.</p>)}
+        {carrier && !adapter && legacyPricing && delivery.quote && cart.total != null &&
           <p>Итого с доставкой {formatSaleAmount(
             (Math.round(cart.total * 100) + Number(delivery.quote.fee.replace('.', ''))) / 100,
             delivery.quote.currency,
           )}</p>}
-        {saas && !checkingProviders && currentProviders.payment === 'yookassa-test' &&
+        {saas && methods === null && !checkingProviders && currentProviders.payment === 'yookassa-test' &&
           <p>Оплата через ЮKassa в тестовом режиме.</p>}
         {onPremCheckout && (paymentOptions ? <>
           {reviewPaymentOptions && <p role="status">{lang === 'ru'
@@ -1202,8 +1289,14 @@ function CheckoutForm({
             {lang === 'ru' ? 'Проверить способы оплаты' : 'Check payment methods'}
           </button>}
         </div>)}
-        {fulfillmentMethod === 'delivery' && options?.delivery && cart.total != null && Number(options.delivery.fee) > 0 &&
+        {legacyPricing && fulfillmentMethod === 'delivery' && options?.delivery && cart.total != null && Number(options.delivery.fee) > 0 &&
           <p>Итого с доставкой {formatSaleAmount(cart.total + Number(options.delivery.fee))}</p>}
+        {!carrier && !legacyPricing && baseTotal && <p>
+          {fulfillmentMethod === 'delivery' ? 'Итого с доставкой' : 'Итого'} {formatMoney(baseTotal)}
+        </p>}
+        {!basePricingReady && !cartLoading && cart.items.length > 0 && <p role="status">
+          Не удалось сверить сумму заказа. Проверьте корзину или выберите другой способ получения.
+        </p>}
         {terms && <SaleTermsConsent accepted={accepted} onChange={value => setAcceptedTerms(value ? termsKey : undefined)} />}
         {showEmptyCartNotice && (
           <div style={{ padding: 12, border: '1px solid #f59e0b', borderRadius: 8, marginBottom: 12, backgroundColor: '#fef3c7' }}>
@@ -1217,7 +1310,7 @@ function CheckoutForm({
             ? (saas || onPremCheckout || unconfirmed.legacyBinding
               ? <button type="button" disabled={loading} onClick={() => void retryOrder()}>Проверить отправку заказа</button>
               : <a href="/account#tab=orders">Проверить заказы или уточнить статус у продавца</a>)
-            : <button type="submit" disabled={loading || checkingProviders || !canAct || !termsReady ||
+            : <button type="submit" disabled={loading || checkingProviders || !canAct || !termsReady || !basePricingReady ||
                 (onPremCheckout && (!paymentOptions || !paymentMethod)) ||
                 (carrier && !carrierReady) || (needsAddress && chooseSavedAddress && (showNewAddressForm || addressesLoading))}
               style={{ padding: "8px 12px" }}>

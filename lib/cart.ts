@@ -1,14 +1,19 @@
+import type { ClientMoney } from './money';
+
 export type CartItem = {
   productId: string;
   title: string;
   variantLabel?: string;
   qty: number;
   price?: number;
+  unitMoney?: ClientMoney | null;
+  lineMoney?: ClientMoney | null;
 };
 
 export type Cart = {
   items: CartItem[];
   total?: number;
+  money?: ClientMoney | null;
 };
 
 export function addToCart(cart: Cart, item: CartItem): Cart {

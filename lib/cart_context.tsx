@@ -3,6 +3,7 @@ import { Cart, addToCart, removeFromCart, setQty, recalc } from "./cart";
 import { cartClient, type CartItemQuantity, type ServerCart } from "./cart_client";
 import { useToast } from "./toast";
 import { canOrderOffer } from "./api";
+import { readMoney } from "./money";
 
 type CartAddition = { title: string; qty?: number; price?: number } & ({ productId: string } | { offerId: string });
 
@@ -12,19 +13,30 @@ type CartContextValue = {
   remove: (productId: string) => Promise<void>;
   update: (productId: string, qty: number) => Promise<void>;
   clear: (expected?: readonly CartItemQuantity[]) => Promise<void>;
+  refresh: () => Promise<void>;
   isLoading: boolean;
 };
 
 const Ctx = createContext<CartContextValue | null>(null);
 
 function storefrontCart(cart: ServerCart): Cart {
-  return recalc({ items: cart.items.map(item => ({
+  const items = cart.items.map(item => ({
     productId: item.offer_id,
     title: item.title || 'Товар недоступен',
     variantLabel: item.variant_label ?? undefined,
     qty: item.qty,
     price: item.price,
-  })) });
+    unitMoney: readMoney(item.unit_money),
+    lineMoney: readMoney(item.line_money),
+  }));
+  return recalc({ items, money: 'money' in cart ? readMoney(cart.money) : undefined });
+}
+
+function pendingCart(cart: Cart) {
+  return cart.money === undefined ? cart : {
+    ...cart, money: null,
+    items: cart.items.map(item => ({ ...item, unitMoney: null, lineMoney: null })),
+  };
 }
 
 export function CartProvider({ children, enabled = true }: { children: React.ReactNode; enabled?: boolean }) {
@@ -32,13 +44,15 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
   const [isLoading, setIsLoading] = useState(false);
   const { show } = useToast();
   const cartRef = useRef<Cart>({ items: [] });
+  const readSequence = useRef(0);
   useEffect(() => { cartRef.current = cart; }, [cart]);
 
   const loadCartFromServer = useCallback(async () => {
     if (!enabled) return;
+    const sequence = ++readSequence.current;
     try {
       const response = await cartClient.getCart();
-      if (response.data) setCart(storefrontCart(response.data));
+      if (readSequence.current === sequence && response.data) setCart(storefrontCart(response.data));
     } catch (e) {
       console.error('Failed to load cart from server:', e);
     }
@@ -47,6 +61,7 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
   // Всегда загружаем корзину при инициализации (HttpOnly cookie недоступно из JS)
   useEffect(() => {
     if (!enabled) {
+      readSequence.current++;
       setCart({ items: [] });
       setIsLoading(false);
       return;
@@ -62,12 +77,22 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
     });
     return () => {
       cancelled = true;
+      readSequence.current++;
     };
   }, [enabled, loadCartFromServer]);
 
   const value = useMemo<CartContextValue>(() => ({
     cart,
     isLoading,
+    refresh: async () => {
+      setCart(pendingCart);
+      setIsLoading(true);
+      try {
+        await loadCartFromServer();
+      } finally {
+        setIsLoading(false);
+      }
+    },
     add: async (item) => {
       if (!enabled) return;
       setIsLoading(true);
@@ -108,10 +133,12 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
         prevQty = prevCart.items.find(i => i.productId === offerId)?.qty || 0;
 
         // 3) Оптимистичный апдейт по offerId с итоговым qty
+        readSequence.current++;
         setCart((c) => {
           const currentQty = (c.items.find(i => i.productId === offerId)?.qty || 0);
           const nextQty = currentQty + qty;
-          return setQty(addToCart({ items: c.items.filter(i=>i.productId!==offerId) }, { productId: offerId, title, qty: nextQty, price }), offerId, nextQty);
+          const next = setQty(addToCart({ items: c.items.filter(i=>i.productId!==offerId) }, { productId: offerId, title, qty: nextQty, price }), offerId, nextQty);
+          return pendingCart({ ...next, money: c.money });
         });
 
         // 4) Серверный вызов — qty как ИТОГОВОЕ количество (по контракту Core idempotent by offer_id)
@@ -137,7 +164,9 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
 
         // 5) Чистый откат: возвращаем весь предыдущий снапшот,
         // чтобы не ловить расхождения offerId/productId
-        if (prevCart) {
+        if (prevCart?.money !== undefined) {
+          await loadCartFromServer();
+        } else if (prevCart) {
           setCart(prevCart);
         } else {
           // на всякий — откат только по offerId
@@ -159,7 +188,8 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
       const prevItem = cart.items.find(i => i.productId === productId);
       
       // Оптимистичное обновление UI
-      setCart((c) => removeFromCart(c, productId));
+      readSequence.current++;
+      setCart((c) => pendingCart({ ...removeFromCart(c, productId), money: c.money }));
       setIsLoading(true);
 
       try {
@@ -176,7 +206,9 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
         console.error('Failed to remove item from cart:', e);
         show({ type: 'error', text: 'Ошибка при удалении из корзины' });
         // Откатываем удаление при ошибке
-        if (prevItem) {
+        if (cart.money !== undefined) {
+          await loadCartFromServer();
+        } else if (prevItem) {
           setCart((c) => addToCart(c, prevItem));
         }
       } finally {
@@ -189,7 +221,8 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
       const prevQty = cart.items.find(i => i.productId === productId)?.qty || 0;
       
       // Оптимистичное обновление UI
-      setCart((c) => setQty(c, productId, qty));
+      readSequence.current++;
+      setCart((c) => pendingCart(setQty(c, productId, qty)));
       setIsLoading(true);
 
       try {
@@ -205,7 +238,8 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
         console.error('Failed to update item quantity:', e);
         show({ type: 'error', text: 'Ошибка при изменении количества' });
         // Откатываем изменение при ошибке
-        setCart((c) => setQty(c, productId, prevQty));
+        if (cart.money !== undefined) await loadCartFromServer();
+        else setCart((c) => setQty(c, productId, prevQty));
       } finally {
         setIsLoading(false);
       }
@@ -231,7 +265,8 @@ export function CartProvider({ children, enabled = true }: { children: React.Rea
         }
         if (response.status !== 204) throw new Error(response.error || `HTTP ${response.status}`);
 
-        setCart({ items: [] });
+        readSequence.current++;
+        setCart({ items: [], money: cart.money === undefined ? undefined : null });
         show({ type: 'success', text: 'Корзина очищена' });
       } catch (e) {
         console.error('Failed to clear cart:', e);

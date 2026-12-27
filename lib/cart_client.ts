@@ -22,6 +22,8 @@ export type ServerCartItem = {
   price?: number;
   title?: string | null;
   variant_label?: string | null;
+  unit_money?: unknown;
+  line_money?: unknown;
 };
 
 export type ServerCart = {
@@ -30,6 +32,7 @@ export type ServerCart = {
   total: number;
   discount?: number;
   applied_coupon?: string;
+  money?: unknown;
 };
 
 export type CartItemQuantity = Pick<ServerCartItem, 'offer_id' | 'qty'>;

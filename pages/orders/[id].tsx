@@ -2,6 +2,10 @@ import type { GetServerSideProps } from 'next'
 import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
 import OrderPayment, { isPaidOrRefunded } from '../../components/OrderPayment'
+import AdapterOrderDetails from '../../components/AdapterOrderDetails'
+import type { AdapterMethod } from '../../lib/checkout-adapters'
+import { storefrontAdapterMethods } from '../../lib/server/checkout-adapters'
+import { createStoreApi } from '../../lib/server/store-api'
 import RefundSummary, { type RefundAmounts } from '../../components/RefundSummary'
 import { buyerFetch, buyerLoginHref, orderHistoryLoginHref, useBuyerRevision } from '../../lib/buyer-session'
 import { useCart } from '../../lib/cart_context'
@@ -26,7 +30,7 @@ type Order = {
   saleTermsVersion?: string
 }
 
-type Props = { id: string; saas?: boolean; orderHistoryOnly?: boolean; onPremCheckout?: boolean }
+type Props = { id: string; saas?: boolean; orderHistoryOnly?: boolean; onPremCheckout?: boolean; adapterMethods?: AdapterMethod[] | null }
 
 async function readOrder(response: Response, orderId: string): Promise<Order> {
   const data = await response.json()
@@ -35,8 +39,8 @@ async function readOrder(response: Response, orderId: string): Promise<Order> {
   return { ...data, id, saleTermsVersion: readAcceptedSaleTermsVersion(response.headers) }
 }
 
-function OrderDetails({ order, revision, saas, onPremCheckout }: {
-  order: Order; revision: string | null; saas: boolean; onPremCheckout: boolean
+function OrderDetails({ order, revision, saas, onPremCheckout, adapterMethods }: {
+  order: Order; revision: string | null; saas: boolean; onPremCheckout: boolean; adapterMethods?: AdapterMethod[] | null
 }) {
   const { add } = useCart()
   const { lang } = useI18n()
@@ -146,6 +150,10 @@ function OrderDetails({ order, revision, saas, onPremCheckout }: {
       (!saas || !['unavailable', 'cancelled', 'reconciliation_required'].includes(currentOrder.payment_status ?? '')) &&
       <a href={currentOrder.payment_url}>Перейти к оплате</a>}
   </>
+  const storefrontPayment = <OrderPayment orderId={currentOrder.id}
+    readOnly={adapterMethods != null}
+    notFoundFallback={adapterMethods == null ? <>{paymentSummary}{legacyCancel}</> : undefined}
+    disabled={isCancelling} allowCancel={currentOrder.status === 'new'} onOrderCancelled={markCancelled} />
 
   return (
     <div style={{ maxWidth: 900, margin: '0 auto', padding: 16 }}>
@@ -154,13 +162,8 @@ function OrderDetails({ order, revision, saas, onPremCheckout }: {
       {currentOrder.saleTermsVersion &&
         <p style={{ overflowWrap: 'anywhere' }}>Принята версия условий {currentOrder.saleTermsVersion}</p>}
       {manualPayment ? <OnPremPaymentSummary details={manualPayment} lang={lang} /> : saas && revision
-        ? <OrderPayment
-          orderId={currentOrder.id}
-          notFoundFallback={<>{paymentSummary}{legacyCancel}</>}
-          disabled={isCancelling}
-          allowCancel={currentOrder.status === 'new'}
-          onOrderCancelled={markCancelled}
-        />
+        ? adapterMethods ? <AdapterOrderDetails orderId={currentOrder.id} methods={adapterMethods}
+          legacy={storefrontPayment} readOnly={isCancelling} /> : storefrontPayment
         : (!managed || manualStatus === 404) && paymentSummary}
       {managed && manualStatus === 502 && <p role="status">{lang === 'ru'
         ? 'Сведения об оплате сейчас недоступны.' : 'Payment details are currently unavailable.'}</p>}
@@ -194,8 +197,9 @@ function OrderDetails({ order, revision, saas, onPremCheckout }: {
   )
 }
 
-function LoadOrder({ id, revision, guestToken, login, saas, onPremCheckout = false }: {
+function LoadOrder({ id, revision, guestToken, login, saas, onPremCheckout = false, adapterMethods }: {
   id: string; revision: string | null; guestToken?: string; login: string; saas: boolean; onPremCheckout?: boolean
+  adapterMethods?: AdapterMethod[] | null
 }) {
   const [order, setOrder] = useState<Order>()
   const [status, setStatus] = useState<number>()
@@ -223,14 +227,15 @@ function LoadOrder({ id, revision, guestToken, login, saas, onPremCheckout = fal
     return () => controller.abort()
   }, [id, revision, guestToken])
 
-  if (order) return <OrderDetails order={order} revision={revision} saas={saas} onPremCheckout={onPremCheckout} />
+  if (order) return <OrderDetails order={order} revision={revision} saas={saas} onPremCheckout={onPremCheckout}
+    adapterMethods={adapterMethods} />
   if (status === 401 && !guestToken) return <p>Сессия истекла. <a href={login}>Войдите снова</a>.</p>
   if (status === 401 || status === 403 || status === 404) return <p>Заказ недоступен.</p>
   if (status) return <p>Не удалось загрузить заказ.</p>
   return <p>Загружаем заказ…</p>
 }
 
-export default function OrderDetailsPage({ id, saas = false, orderHistoryOnly = false, onPremCheckout = false }: Props) {
+export default function OrderDetailsPage({ id, saas = false, orderHistoryOnly = false, onPremCheckout = false, adapterMethods }: Props) {
   const router = useRouter()
   const revision = useBuyerRevision()
   const guestToken = router.query.token
@@ -243,7 +248,7 @@ export default function OrderDetailsPage({ id, saas = false, orderHistoryOnly = 
   if (revision === undefined) return <p>Загружаем заказ…</p>
   if (revision === null) return <p><a href={login}>Войдите</a>, чтобы открыть заказ.</p>
   return <LoadOrder key={JSON.stringify([id, revision])} id={id} revision={revision} login={login}
-    saas={saas} onPremCheckout={onPremCheckout} />
+    saas={saas} onPremCheckout={onPremCheckout} adapterMethods={adapterMethods} />
 }
 
 export const getServerSideProps: GetServerSideProps<Props> = async ({ params, query, req, res }) => {
@@ -258,5 +263,6 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({ params, qu
   }
   return { props: { id, saas: Boolean(store.hostname) && validOrderId(id),
     onPremCheckout: onPremCheckoutConnection(store) !== undefined,
+    adapterMethods: validOrderId(id) && query.token === undefined ? await storefrontAdapterMethods(createStoreApi(store)) : null,
     orderHistoryOnly: legalMode() === 'required' && Boolean(store.hostname) } }
 }

@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useCart } from '../lib/cart_context';
 import { formatSaleAmount, privacyPolicyLabels } from '../lib/sale-terms';
+import { formatMoney } from '../lib/money';
 import { useI18n } from '../lib/i18n';
 import { useBuyerSession } from '../lib/buyer-session';
 import UserProfile from './UserProfile';
@@ -48,6 +49,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true, className }) =
   // Вычисляем количество товаров и сумму
   const itemCount = cart.items.length;
   const totalSum = cart.total ?? cart.items.reduce((sum, item) => sum + (item.price || 0) * item.qty, 0);
+  const cartTotal = cart.money === undefined ? formatSaleAmount(totalSum) : cart.money && formatMoney(cart.money);
 
   return (
     <header className={[appearance && 'store-appearance-header', className].filter(Boolean).join(' ') || undefined} style={{
@@ -147,9 +149,7 @@ const Header: React.FC<HeaderProps> = ({ onSearch, sticky = true, className }) =
                     ? (itemCount === 1 ? 'item' : 'items')
                     : (itemCount === 1 ? 'товар' : itemCount < 5 ? 'товара' : 'товаров')}
                 </span>
-                <span style={{ color: '#6b7280' }}>
-                  {formatSaleAmount(totalSum)}
-                </span>
+                {cartTotal && <span style={{ color: '#6b7280' }}>{cartTotal}</span>}
               </div>
             )}
           </Link>

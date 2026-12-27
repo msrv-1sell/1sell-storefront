@@ -1,16 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CartItem } from '../cart'
 import { shippingQuoteError, shippingQuoteSchema, type CarrierDeliveryMode, type ShippingQuote } from '../checkout-providers'
+import { adapterChoiceKey, adapterQuote, type AdapterMethod } from '../checkout-adapters'
+import { readMoney, sameMoney, type ClientMoney } from '../money'
+
+type Quote = Omit<ShippingQuote, 'provider' | 'currency'> & {
+  currency: string; money?: ClientMoney | null; subtotal_money?: ClientMoney; total_money?: ClientMoney
+}
 
 type QuoteState = {
   context: string
-  quote: ShippingQuote
+  quote: Quote
 }
 
-export function useShippingQuote(cityCode: number | null, cartItems: CartItem[], mode: CarrierDeliveryMode) {
+export function useShippingQuote(cityCode: number | null, cartItems: CartItem[], mode: CarrierDeliveryMode,
+                                 adapter?: AdapterMethod, locality = '', address = '') {
   const items = cartItems.map(item => ({ offer_id: item.productId, qty: item.qty }))
     .sort((a, b) => a.offer_id.localeCompare(b.offer_id))
-  const context = JSON.stringify([mode, cityCode, items])
+  const context = JSON.stringify([mode, adapter ? adapterChoiceKey(adapter) : cityCode, locality, address, items])
   const active = useRef<AbortController | null>(null)
   const [calculation, setCalculation] = useState<QuoteState>()
   const [pickupCode, setPickupCode] = useState('')
@@ -50,26 +57,50 @@ export function useShippingQuote(cityCode: number | null, cartItems: CartItem[],
     return () => clearTimeout(timer)
   }, [current, invalidate])
 
-  async function calculate() {
-    if (cityCode === null || !items.length || active.current) return
+  function failure(status: number) {
+    if (!adapter || status === 409 || status === 429) return shippingQuoteError(status)
+    return status === 422 ? 'Доставка по этому адресу недоступна для выбранных товаров.'
+      : 'Не удалось рассчитать доставку. Повторите расчёт или выберите другой способ.'
+  }
+
+  async function calculate(pricing?: { current?: ClientMoney | null; refresh: () => Promise<void> }) {
+    if ((adapter ? !locality.trim() || !address.trim() : cityCode === null) || !items.length || active.current) return
     cancel()
     const controller = new AbortController()
     active.current = controller
     setPending(context)
     try {
-      const response = await fetch('/api/checkout/shipping/quote', {
+      const body = adapter ? { profile_id: adapter.profile_id, profile_version: adapter.profile_version,
+        method_id: adapter.method_id, destination: { locality: locality.trim(), address: address.trim() }, items }
+        : { provider: 'cdek', city_code: cityCode, items }
+      const response = await fetch(adapter ? '/api/checkout/adapters/quotes' : '/api/checkout/shipping/quote', {
         method: 'POST',
         signal: controller.signal,
         cache: 'no-store',
         headers: { 'content-type': 'application/json', 'x-requested-with': 'storefront' },
-        body: JSON.stringify({ provider: 'cdek', city_code: cityCode, items }),
+        body: JSON.stringify(body),
       })
       if (active.current !== controller) return
       if (!response.ok) {
-        setNotice({ context, text: shippingQuoteError(response.status) })
+        setNotice({ context, text: failure(response.status) })
         return response.status
       }
-      const quote = shippingQuoteSchema.parse(await response.json())
+      const result: unknown = await response.json()
+      let quote: Quote
+      if (adapter) {
+        const parsed = adapterQuote.parse(result)
+        if (adapterChoiceKey(parsed) !== adapterChoiceKey(adapter) || parsed.currency !== adapter.currency) {
+          setNotice({ context, text: failure(409) })
+          return 409
+        }
+        quote = { ...parsed, fee: parsed.amount, money: readMoney(parsed.money),
+          points: parsed.points.map(point => ({ code: point.id, address: point.address })) }
+        if (pricing && parsed.subtotal_money && !sameMoney(parsed.subtotal_money, pricing.current)) {
+          await pricing.refresh()
+        }
+      } else {
+        quote = shippingQuoteSchema.parse(result)
+      }
       if (active.current !== controller) return
       if ((quote.delivery_mode ?? 'pickup_point') !== mode) {
         setNotice({ context, text: shippingQuoteError(409) })
@@ -81,7 +112,7 @@ export function useShippingQuote(cityCode: number | null, cartItems: CartItem[],
         setCalculation({ context, quote })
       }
     } catch {
-      if (active.current === controller) setNotice({ context, text: shippingQuoteError(503) })
+      if (active.current === controller) setNotice({ context, text: failure(503) })
     } finally {
       if (active.current === controller) {
         active.current = null
