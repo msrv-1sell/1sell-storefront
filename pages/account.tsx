@@ -17,6 +17,7 @@ import { legalMode, legacyPaymentMethodsAllowed, storePolicyProps } from "../lib
 import { resolveStoreWithCore } from "../lib/server/store-domain";
 import { createStoreApi } from "../lib/server/store-api";
 import { storeSaleTerms } from "../lib/server/sale-terms";
+import { formatOrderTotal } from "../lib/money";
 import {
   formValueToUserAddressPayload,
   normalizeUserAddress,
@@ -118,7 +119,7 @@ function AccountContent({ session,
   const editingAddress = useMemo(() => addresses.find((a) => a.id === editingAddressId) || null, [addresses, editingAddressId]);
   const { data: orders, error: ordersError, isLoading: ordersLoading, mutate: reloadOrders } = useSWR(
     session?.revision && (!reauth || !mayCollect && !orderLoginEnabled) ? ['/api/account/orders?limit=50', session.revision] as const : null,
-    async ([path, token]): Promise<Array<{ id: string; status: string; total: number | null; currency: string | null }>> => {
+    async ([path, token]): Promise<Array<{ id: string; status: string; money?: unknown; total: number | null; currency: string | null }>> => {
       const response = await buyerFetch(path, token);
       if (!response.ok) {
         throw new Error(response.status === 401 ? 'Сессия истекла. Войдите в кабинет снова.' : 'Не удалось загрузить заказы.');
@@ -418,8 +419,8 @@ function AccountContent({ session,
           {orders?.length === 0 && !ordersError && <p>У вас пока нет заказов.</p>}
           <ul style={{ listStyle: "none", padding: 0, marginTop: 12 }}>
             {!ordersError && orders?.map((o) => (
-              <li key={o.id} style={{ borderBottom: "1px solid #eee", padding: 8 }}>
-                <a href={`/orders/${encodeURIComponent(o.id)}`} style={{ textDecoration: 'none' }}>#{o.id}</a> — {o.status} — {o.total ?? '—'} {o.currency}
+              <li key={o.id} style={{ borderBottom: "1px solid #eee", padding: 8, overflowWrap: 'anywhere' }}>
+                <a href={`/orders/${encodeURIComponent(o.id)}`} style={{ textDecoration: 'none' }}>#{o.id}</a> — {o.status} — {formatOrderTotal(o)}
               </li>
             ))}
           </ul>

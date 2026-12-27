@@ -4,7 +4,7 @@ import { z } from "zod";
 import fetch from "cross-fetch";
 import { getSession, refreshSession } from './session'
 import { paymentSettingsConflict } from './on-prem-payment'
-import { isInsufficientStockResponse, isQuotePriceChangedResponse, quotePriceChanged } from './checkout-errors'
+import { isInsufficientStockResponse, isQuoteAddressChangedResponse, isQuotePriceChangedResponse, quoteAddressChanged, quotePriceChanged } from './checkout-errors'
 
 import { readProductReviews, type ReviewsResponse } from './product-reviews';
 export { reviewSchema, reviewsResponseSchema, type Review, type ReviewsResponse } from './product-reviews';
@@ -341,7 +341,7 @@ export async function getProductReviews(productId: string, cursor?: string): Pro
 export class ApiResponseError extends Error {
   constructor(public readonly status: number, public readonly code?:
     'insufficient_stock' | 'manual_payment_settings_changed' | 'manual_payment_method_unavailable' | 'buyer_session_changed' |
-    typeof quotePriceChanged) {
+    typeof quotePriceChanged | typeof quoteAddressChanged) {
     super(`Request failed ${status}`);
   }
 }
@@ -371,9 +371,11 @@ async function postJson<TRequest extends Record<string, unknown>, TResponse>(
       if (checkout && [409, 422].includes(res.status)) {
         const data = await res.json().catch(() => null);
         const code: unknown = isInsufficientStockResponse(data) ? 'insufficient_stock'
-          : res.status === 409 && isQuotePriceChangedResponse(data) ? quotePriceChanged : data?.error;
+          : res.status === 409 && isQuotePriceChangedResponse(data) ? quotePriceChanged
+          : res.status === 409 && isQuoteAddressChangedResponse(data) ? quoteAddressChanged : data?.error;
         if (code === 'insufficient_stock' || code === 'buyer_session_changed' ||
-            (code === quotePriceChanged && res.status === 409) || paymentSettingsConflict(code)) throw new ApiResponseError(res.status, code);
+            ((code === quotePriceChanged || code === quoteAddressChanged) && res.status === 409) ||
+            paymentSettingsConflict(code)) throw new ApiResponseError(res.status, code);
       }
       throw new ApiResponseError(res.status);
     }

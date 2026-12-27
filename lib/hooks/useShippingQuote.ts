@@ -3,6 +3,7 @@ import type { CartItem } from '../cart'
 import { shippingQuoteError, shippingQuoteSchema, type CarrierDeliveryMode, type ShippingQuote } from '../checkout-providers'
 import { adapterChoiceKey, adapterQuote, type AdapterMethod } from '../checkout-adapters'
 import { readMoney, sameMoney, type ClientMoney } from '../money'
+import { buyerFetch } from '../buyer-session'
 
 type Quote = Omit<ShippingQuote, 'provider' | 'currency'> & {
   currency: string; money?: ClientMoney | null; subtotal_money?: ClientMoney; total_money?: ClientMoney
@@ -13,11 +14,14 @@ type QuoteState = {
   quote: Quote
 }
 
+type AdapterDestination = { locality: string; address: string } |
+  { addressId?: number; buyerRevision?: string | null; addressStamp?: string }
+
 export function useShippingQuote(cityCode: number | null, cartItems: CartItem[], mode: CarrierDeliveryMode,
-                                 adapter?: AdapterMethod, locality = '', address = '') {
+                                 adapter?: AdapterMethod, destination?: AdapterDestination) {
   const items = cartItems.map(item => ({ offer_id: item.productId, qty: item.qty }))
     .sort((a, b) => a.offer_id.localeCompare(b.offer_id))
-  const context = JSON.stringify([mode, adapter ? adapterChoiceKey(adapter) : cityCode, locality, address, items])
+  const context = JSON.stringify([mode, adapter ? adapterChoiceKey(adapter) : cityCode, destination, items])
   const active = useRef<AbortController | null>(null)
   const [calculation, setCalculation] = useState<QuoteState>()
   const [pickupCode, setPickupCode] = useState('')
@@ -58,28 +62,40 @@ export function useShippingQuote(cityCode: number | null, cartItems: CartItem[],
   }, [current, invalidate])
 
   function failure(status: number) {
+    if (destination && !('locality' in destination)) {
+      if (status === 401 || status === 403) return 'Войдите в аккаунт, чтобы рассчитать доставку на сохранённый адрес.'
+      if (status === 404) return 'Сохранённый адрес недоступен. Выберите адрес и рассчитайте доставку заново.'
+    }
     if (!adapter || status === 409 || status === 429) return shippingQuoteError(status)
     return status === 422 ? 'Доставка по этому адресу недоступна для выбранных товаров.'
       : 'Не удалось рассчитать доставку. Повторите расчёт или выберите другой способ.'
   }
 
   async function calculate(pricing?: { current?: ClientMoney | null; refresh: () => Promise<void> }) {
-    if ((adapter ? !locality.trim() || !address.trim() : cityCode === null) || !items.length || active.current) return
+    const saved = destination && !('locality' in destination) ? destination : undefined
+    const quoteDestination = saved
+      ? saved.addressId && saved.buyerRevision ? { address_id: saved.addressId } : undefined
+      : destination && 'locality' in destination && destination.locality.trim() && destination.address.trim()
+        ? { locality: destination.locality.trim(), address: destination.address.trim() }
+        : undefined
+    if ((adapter ? !quoteDestination : cityCode === null) || !items.length || active.current) return
     cancel()
     const controller = new AbortController()
     active.current = controller
     setPending(context)
     try {
       const body = adapter ? { profile_id: adapter.profile_id, profile_version: adapter.profile_version,
-        method_id: adapter.method_id, destination: { locality: locality.trim(), address: address.trim() }, items }
+        method_id: adapter.method_id, destination: quoteDestination, items }
         : { provider: 'cdek', city_code: cityCode, items }
-      const response = await fetch(adapter ? '/api/checkout/adapters/quotes' : '/api/checkout/shipping/quote', {
+      const request: RequestInit = {
         method: 'POST',
         signal: controller.signal,
         cache: 'no-store',
         headers: { 'content-type': 'application/json', 'x-requested-with': 'storefront' },
         body: JSON.stringify(body),
-      })
+      }
+      const response = saved ? await buyerFetch('/api/checkout/adapters/quotes', saved.buyerRevision, request)
+        : await fetch(adapter ? '/api/checkout/adapters/quotes' : '/api/checkout/shipping/quote', request)
       if (active.current !== controller) return
       if (!response.ok) {
         setNotice({ context, text: failure(response.status) })

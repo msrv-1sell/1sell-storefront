@@ -17,12 +17,14 @@ import { onPremCheckoutConnection } from '../../lib/server/on-prem-checkout'
 import { OnPremPaymentSummary } from '../../components/OnPremPayment'
 import { canCancelManualPayment, readOrderManualPayment, validOnPremOrderId, type OnPremPaymentDetails } from '../../lib/on-prem-payment'
 import { useI18n } from '../../lib/i18n'
+import { formatOrderTotal } from '../../lib/money'
 
 type Order = {
   id: string
   status?: string
   total?: number | null
   currency?: string | null
+  money?: unknown
   payment_status?: string | null
   payment_url?: string | null
   refund_summary?: RefundAmounts | null
@@ -157,8 +159,8 @@ function OrderDetails({ order, revision, saas, onPremCheckout, adapterMethods }:
 
   return (
     <div style={{ maxWidth: 900, margin: '0 auto', padding: 16 }}>
-      <h1>Заказ #{currentOrder.id}</h1>
-      <div style={{ marginBottom: 12, color: '#555' }}>Статус: {currentOrder.status || '—'}; Сумма: {currentOrder.total ?? '—'} {currentOrder.currency}</div>
+      <h1 style={{ overflowWrap: 'anywhere' }}>Заказ #<bdi>{currentOrder.id}</bdi></h1>
+      <div style={{ marginBottom: 12, color: '#555' }}>Статус: {currentOrder.status || '—'}; Сумма: {formatOrderTotal(currentOrder)}</div>
       {currentOrder.saleTermsVersion &&
         <p style={{ overflowWrap: 'anywhere' }}>Принята версия условий {currentOrder.saleTermsVersion}</p>}
       {manualPayment ? <OnPremPaymentSummary details={manualPayment} lang={lang} /> : saas && revision

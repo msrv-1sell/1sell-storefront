@@ -31,10 +31,11 @@ const choiceGroup = z.object({
   profile_id: z.uuid(), profile_version: z.uuid(), currency,
   title: label, mode: z.enum(['test', 'live']), kind: z.enum(['shipping', 'payment']),
   methods: z.array(z.unknown()).max(30),
+  address_source: z.literal('saved_account').optional(),
 })
 export type AdapterMethod = AdapterChoice & {
   title: string; profileTitle: string; mode: 'test' | 'live'; currency: string
-} & ({ kind: 'shipping'; deliveryMode: z.infer<typeof mode> } | { kind: 'payment' })
+} & ({ kind: 'shipping'; deliveryMode: z.infer<typeof mode>; addressSource?: 'saved_account' } | { kind: 'payment' })
 const discovery = z.object({ contract: z.literal(adapterContract), choices: z.array(z.unknown()).max(200) })
 
 export function readAdapterMethods(value: unknown): AdapterMethod[] {
@@ -43,21 +44,37 @@ export function readAdapterMethods(value: unknown): AdapterMethod[] {
   for (const raw of choices) {
     const group = choiceGroup.safeParse(raw)
     if (!group.success) continue
-    const { profile_id, profile_version, currency, title, mode, kind } = group.data
+    const { profile_id, profile_version, currency, title, mode, kind, address_source } = group.data
     for (const rawMethod of group.data.methods) {
       const parsed = methodSchema.safeParse(rawMethod)
       if (!parsed.success) continue
       const { id, title: methodTitle, delivery_mode } = parsed.data
       const choice = { profile_id, profile_version, method_id: id, currency, mode, profileTitle: title, title: methodTitle }
-      if (kind === 'shipping' && delivery_mode) methods.set(adapterChoiceKey(choice), { ...choice, kind, deliveryMode: delivery_mode })
-      if (kind === 'payment' && !delivery_mode) methods.set(adapterChoiceKey(choice), { ...choice, kind })
+      if (kind === 'shipping' && delivery_mode && (!address_source || delivery_mode === 'door')) {
+        methods.set(adapterChoiceKey(choice), { ...choice, kind, deliveryMode: delivery_mode,
+          ...(address_source && { addressSource: address_source }) })
+      }
+      if (kind === 'payment' && !delivery_mode && !address_source) methods.set(adapterChoiceKey(choice), { ...choice, kind })
     }
   }
   return [...methods.values()]
 }
 
+export function merchantAddressId(address: unknown): number | undefined {
+  if (!address || typeof address !== 'object') return undefined
+  const { id, country, city, street, house } = address as Record<string, unknown>
+  const numericId = typeof id === 'string' && /^[1-9]\d*$/.test(id) ? Number(id) : id
+  if (typeof numericId !== 'number' || !Number.isSafeInteger(numericId) || numericId < 1 ||
+      typeof country !== 'string' || !/^[A-Z]{2}$/.test(country.trim()) ||
+      ![city, street, house].every(value => typeof value === 'string' && value.trim())) return undefined
+  return numericId
+}
+
 export const adapterQuoteInput = adapterChoiceSchema.extend({
-  destination: z.strictObject({ locality: locationText, address: locationText }),
+  destination: z.union([
+    z.strictObject({ locality: locationText, address: locationText }),
+    z.strictObject({ address_id: z.number().int().positive() }),
+  ]),
   items: z.array(z.strictObject({ offer_id: z.string().trim().min(1).max(64), qty: z.number().int().min(1).max(100) })).min(1).max(100),
 }).refine(value => value.items.reduce((sum, item) => sum + item.qty, 0) <= 100)
 

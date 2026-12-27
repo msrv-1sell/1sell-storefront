@@ -22,6 +22,12 @@ export function formatMoney(money: ClientMoney): string {
   return `${decimalMoney(money)} ${money.currency}`
 }
 
+export function formatOrderTotal(order: { money?: unknown; total?: number | null; currency?: string | null }): string {
+  const money = readMoney(order.money)
+  if (money) return formatMoney(money)
+  return `${order.total ?? '—'}${order.currency ? ` ${order.currency}` : ''}`
+}
+
 export function sameMoney(left: ClientMoney | null | undefined, right: ClientMoney | null | undefined): boolean {
   return Boolean(left && right && left.currency === right.currency &&
     left.scale === right.scale && left.minor_units === right.minor_units)

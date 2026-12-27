@@ -5,7 +5,7 @@ import { guestOrderSessionHeader, readGuestOrderSession, saveGuestOrderSession, 
 import { withStore } from '../../lib/server/store-api'
 import { acceptsTerms, storeSaleTerms } from "../../lib/server/sale-terms";
 import { legalMode } from "../../lib/server/store-legal";
-import { isInsufficientStockResponse, isQuotePriceChangedResponse, quotePriceChanged } from '../../lib/checkout-errors'
+import { isInsufficientStockResponse, isQuoteAddressChangedResponse, isQuotePriceChangedResponse, quoteAddressChanged, quotePriceChanged } from '../../lib/checkout-errors'
 
 export default withStore(async (req, res, store) => {
   const onPremCheckout = onPremCheckoutConnection(store);
@@ -29,8 +29,10 @@ export default withStore(async (req, res, store) => {
   const coreBase = base.endsWith("/") ? base : base + "/";
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
   if (store.hostname && req.headers.authorization) headers.authorization = req.headers.authorization;
-  const containsRecipientData = req.method === "POST" && req.body &&
-    ["recipient_name", "recipient_phone", "recipient_address"].some(field => Object.prototype.hasOwnProperty.call(req.body, field));
+  const protectedCarrierOrder = req.method === "POST" && req.body && (
+    (store.hostname && req.body.fulfillment_method === 'carrier' && typeof req.body.shipping_quote_id === 'string') ||
+    ["recipient_name", "recipient_phone", "recipient_address"].some(field => Object.prototype.hasOwnProperty.call(req.body, field))
+  );
   let body = req.body;
   if (req.method === "POST") {
     const { sale_terms_acceptance: acceptance, payment_method, payment_settings_version, ...order } = req.body || {};
@@ -80,10 +82,11 @@ export default withStore(async (req, res, store) => {
       headers,
       body: req.method === "POST" ? JSON.stringify(body || {}) : undefined,
     });
-    if (containsRecipientData && !upstream.ok) {
+    if (protectedCarrierOrder && !upstream.ok) {
       const failure = [409, 422].includes(upstream.status) ? await upstream.json().catch(() => null) : null;
       const error = isInsufficientStockResponse(failure) ? 'insufficient_stock'
-        : upstream.status === 409 && isQuotePriceChangedResponse(failure) ? quotePriceChanged : 'order_create_rejected';
+        : upstream.status === 409 && isQuotePriceChangedResponse(failure) ? quotePriceChanged
+        : upstream.status === 409 && isQuoteAddressChangedResponse(failure) ? quoteAddressChanged : 'order_create_rejected';
       return res.status(upstream.status).json({ error });
     }
     const text = await upstream.text();
@@ -111,7 +114,7 @@ export default withStore(async (req, res, store) => {
     res.send(text);
   } catch {
     console.error('orders.upstream_failed');
-    if (containsRecipientData) return res.status(502).json({ error: "order_create_unavailable" });
+    if (protectedCarrierOrder) return res.status(502).json({ error: "order_create_unavailable" });
     res.status(502).json({ error: 'upstream_failed' });
   }
 }, { buyerSession: true })

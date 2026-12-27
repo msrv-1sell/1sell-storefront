@@ -11,9 +11,10 @@ import {
   recipientNameSchema, recipientPhoneSchema, shippingQuoteError, type CheckoutProviders,
 } from "../lib/checkout-providers";
 import { storeCheckoutProviders } from "../lib/server/checkout-providers";
-import { adapterChoiceKey, type AdapterMethod } from "../lib/checkout-adapters";
-import { quotePriceChanged } from "../lib/checkout-errors";
+import { adapterChoiceKey, merchantAddressId, type AdapterMethod } from "../lib/checkout-adapters";
+import { quoteAddressChanged, quotePriceChanged } from "../lib/checkout-errors";
 import { storefrontAdapterMethods } from "../lib/server/checkout-adapters";
+import { readBuyerCookie, buyerCookieName } from "../lib/server/buyer-cookie";
 import { useShippingQuote } from "../lib/hooks/useShippingQuote";
 import { createStoreApi } from "../lib/server/store-api";
 import { resolveStoreWithCore } from "../lib/server/store-domain";
@@ -28,7 +29,7 @@ import { ApiResponseError, createOrder } from "../lib/api";
 import { useRouter } from "next/router";
 import { useCart } from "../lib/cart_context";
 import { getSession, refreshSession, setSession } from "../lib/session";
-import { buyerFetch } from "../lib/buyer-session";
+import { buyerFetch, useBuyerRevision } from "../lib/buyer-session";
 import { loginWithOtp } from "../lib/otp";
 import Header from "../components/Header";
 import CheckoutRecovery, { pendingCheckoutKey, savePendingCheckoutKey } from "../components/CheckoutRecovery";
@@ -132,8 +133,9 @@ export const getServerSideProps: GetServerSideProps<CheckoutProps> = async ({ re
   const api = createStoreApi(store);
   const termsRequest = storeSaleTerms(api);
   const connection = onPremCheckoutConnection(store);
-  const adapterRequest = legalMode() === 'pilot' ? storefrontAdapterMethods(api)
-    : termsRequest.then(policy => policy.terms ? storefrontAdapterMethods(api) : null);
+  const buyerToken = readBuyerCookie(req.cookies[buyerCookieName])?.token;
+  const adapterRequest = legalMode() === 'pilot' ? storefrontAdapterMethods(api, buyerToken)
+    : termsRequest.then(policy => policy.terms ? storefrontAdapterMethods(api, buyerToken) : null);
   const providersRequest = adapterRequest.then(async methods => methods === null &&
     (legalMode() === 'pilot' || (await termsRequest).terms) ? storeCheckoutProviders(api) : emptyCheckoutProviders);
   const [saleTerms, providers, manualPaymentOptions, adapterMethods] = await Promise.all([
@@ -206,12 +208,22 @@ function CheckoutForm({
   const [checkingProviders, setCheckingProviders] = useState(false);
   const [providerNotice, setProviderNotice] = useState<'disabled' | 'city' | 'mode' | 'unavailable'>();
   const providerRequest = useRef<AbortController | null>(null);
+  const [formBuyerRevision, setFormBuyerRevision] = useState<string | null>();
+  const liveBuyerRevision = useBuyerRevision();
+  const [addresses, setAddresses] = useState<UserAddress[]>([]);
+  const [addressesLoading, setAddressesLoading] = useState(false);
+  const [addressesError, setAddressesError] = useState<string | null>(null);
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const merchantBuyer = !!formBuyerRevision && liveBuyerRevision === formBuyerRevision;
+  const merchantAddresses = merchantBuyer ? addresses.filter(address => merchantAddressId(address) !== undefined) : [];
+  const merchantAddress = merchantAddresses.find(address => address.id === selectedAddressId);
   const currentProviders = refreshedProviders ?? providers;
   const terms = saleTerms?.terms;
   const options = saas || onPremCheckout ? terms?.shipping : undefined;
   const pickupAvailable = Boolean(options?.pickup || (onPremCheckout && !options));
   const methods = refreshedAdapterMethods ?? adapterMethods;
   const shippingMethods = methods?.filter(method => method.kind === 'shipping') ?? [];
+  const savedShippingAvailable = merchantBuyer && shippingMethods.some(method => method.addressSource === 'saved_account');
   const adapter = shippingMethods.find(method => adapterChoiceKey(method) === adapterKey);
   const cdek = saas && methods === null
     ? currentProviders.shipping.find(provider => provider.id === 'cdek' && provider.cities.length > 0) : undefined;
@@ -223,6 +235,7 @@ function CheckoutForm({
       ? 'pickup'
       : deliveryChoice === 'delivery' && options?.delivery ? 'delivery' : fallback;
   const carrier = fulfillmentMethod === 'carrier';
+  const merchantAdapter = carrier && adapter?.addressSource === 'saved_account';
   const needsAddress = !carrier && fulfillmentMethod !== 'pickup';
   const termsKey = terms ? JSON.stringify([terms.tenantId, terms.version]) : undefined;
   const accepted = termsKey !== undefined && acceptedTerms === termsKey;
@@ -231,16 +244,21 @@ function CheckoutForm({
   const { cart, clear, refresh: refreshCart, isLoading: cartLoading } = useCart();
   const destination = deliveryMode === 'door' ? recipientAddress : adapterDestination;
   const delivery = useShippingQuote(carrier ? carrierCity : null, cart.items, deliveryMode,
-    carrier ? adapter : undefined, carrier && adapter ? adapterDestination : '', carrier && adapter ? destination : '');
+    carrier ? adapter : undefined, !carrier || !adapter ? undefined : merchantAdapter ? {
+      addressId: merchantAddressId(merchantAddress), buyerRevision: merchantBuyer ? liveBuyerRevision : undefined,
+      addressStamp: merchantAddress?.updated_at,
+    } : { locality: adapterDestination, address: destination });
   const door = carrier && deliveryMode === 'door';
-  const collectsRecipient = carrier && (Boolean(adapter) || (delivery.quote ? !!delivery.quote.delivery_mode : !!cdek?.delivery_mode));
+  const collectsRecipient = carrier && !merchantAdapter &&
+    (Boolean(adapter) || (delivery.quote ? !!delivery.quote.delivery_mode : !!cdek?.delivery_mode));
   const legacyPricing = cart.money === undefined && methods === null;
   const checkoutSubtotal = legacyPricing
     ? cart.total != null && formatSaleAmount(cart.total)
     : cart.money && formatMoney(cart.money);
   const adapterTotal = sameMoney(cart.money, delivery.quote?.subtotal_money) &&
     sameMoney(addMoney(cart.money, delivery.quote?.money), delivery.quote?.total_money) ? delivery.quote?.total_money : undefined;
-  const carrierReady = !!delivery.quote && (door || !!delivery.point) && (!adapter || !!adapterTotal) && !cartLoading;
+  const carrierReady = !!delivery.quote && (door || !!delivery.point) && (!adapter || !!adapterTotal) && !cartLoading &&
+    (!merchantAdapter || (Boolean(merchantAddress) && !addressesLoading));
   const baseDeliveryFee = fulfillmentMethod === 'delivery' ? options?.delivery?.fee : undefined;
   // The existing sale settings price paid local delivery in RUB only.
   const paidBaseDelivery = baseDeliveryFee !== undefined && /[1-9]/.test(baseDeliveryFee);
@@ -274,10 +292,6 @@ function CheckoutForm({
   const [country, setCountry] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [selectedAddressSuggestion, setSelectedAddressSuggestion] = useState<AddressSuggestion | null>(null);
-  const [addresses, setAddresses] = useState<UserAddress[]>([]);
-  const [addressesLoading, setAddressesLoading] = useState(false);
-  const [addressesError, setAddressesError] = useState<string | null>(null);
-  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [showNewAddressForm, setShowNewAddressForm] = useState(false);
   const [addressFormSubmitting, setAddressFormSubmitting] = useState(false);
 
@@ -309,7 +323,6 @@ function CheckoutForm({
 
   // Auth note: если нет сессии, не редиректим, но показываем подсказку
   const [loggedIn, setLoggedIn] = useState<boolean>(false);
-  const [formBuyerRevision, setFormBuyerRevision] = useState<string | null>();
   const chooseSavedAddress = loggedIn && (!onPremCheckout || useSavedAddress);
   useEffect(() => {
     let active = true;
@@ -387,8 +400,8 @@ function CheckoutForm({
       return;
     }
 
-    if (needsAddress && chooseSavedAddress) void loadAddresses();
-  }, [loggedIn, needsAddress, chooseSavedAddress, loadAddresses]);
+    if ((needsAddress && chooseSavedAddress) || savedShippingAvailable) void loadAddresses();
+  }, [loggedIn, needsAddress, chooseSavedAddress, savedShippingAvailable, loadAddresses]);
 
   const handleAddAddress = useCallback(
     async (formValue: AddressFormValue) => {
@@ -503,7 +516,7 @@ function CheckoutForm({
     const timeout = setTimeout(() => request.abort(), 5_000);
     if (methods !== null) {
       try {
-        const response = await fetch('/api/checkout/adapters', { cache: 'no-store', signal: request.signal });
+        const response = await buyerFetch('/api/checkout/adapters', formBuyerRevision, { signal: request.signal });
         if (!response.ok) throw new Error();
         const data = await response.json() as { methods?: AdapterMethod[] | null };
         if (providerRequest.current !== request) return;
@@ -559,7 +572,9 @@ function CheckoutForm({
   }
 
   async function calculateDelivery() {
+    if (merchantAdapter) setError(null);
     const status = await delivery.calculate(adapter ? { current: cart.money, refresh: refreshCart } : undefined);
+    if (merchantAdapter && status === 404) await loadAddresses();
     if (status === 409 || status === 422) await refreshCheckoutProviders();
   }
 
@@ -606,6 +621,13 @@ function CheckoutForm({
       orderAttempt.current = null;
       delivery.invalidate('Цены изменились. Рассчитайте доставку заново и проверьте новую сумму перед оформлением.');
       await refreshCart();
+    } else if (merchantAdapter && error instanceof ApiResponseError && error.status === 409 &&
+        error.code === quoteAddressChanged) {
+      setUnconfirmed(undefined);
+      orderAttempt.current = null;
+      delivery.cancel();
+      setError('Сохранённый адрес изменился. Проверьте адрес и рассчитайте доставку заново.');
+      await loadAddresses();
     } else if (saas && sent && error instanceof ApiResponseError && [409, 422].includes(error.status)) {
       setUnconfirmed(undefined);
       delivery.invalidate(shippingQuoteError(error.status));
@@ -672,12 +694,12 @@ function CheckoutForm({
         : !!(line1.trim() && city.trim() && zip.trim() && country.trim())
     ));
 
-    if (!nameValid) {
+    if (!merchantAdapter && !nameValid) {
       if (collectsRecipient) setRecipientError('name');
       else setError("Укажите имя");
       return;
     }
-    if (!emailValid) {
+    if (!merchantAdapter && !emailValid) {
       setError("Введите корректный email");
       return;
     }
@@ -695,7 +717,7 @@ function CheckoutForm({
       setRecipientError('phone');
       return;
     }
-    if (door && !recipientAddressSchema.safeParse(recipientAddress).success) {
+    if (door && !merchantAdapter && !recipientAddressSchema.safeParse(recipientAddress).success) {
       setRecipientError('address');
       return;
     }
@@ -763,12 +785,14 @@ function CheckoutForm({
       if (fulfillmentMethod) orderPayload.fulfillment_method = fulfillmentMethod;
       if (carrier && quote) {
         orderPayload.shipping_quote_id = quote.quote_id;
-        if (quote.delivery_mode) {
-          orderPayload.recipient_name = name.trim();
-          orderPayload.recipient_phone = phone.trim();
+        if (!merchantAdapter) {
+          if (quote.delivery_mode) {
+            orderPayload.recipient_name = name.trim();
+            orderPayload.recipient_phone = phone.trim();
+          }
+          if (quote.delivery_mode === 'door') orderPayload.recipient_address = recipientAddress.trim();
+          else if (point) orderPayload.pickup_point_code = point.code;
         }
-        if (quote.delivery_mode === 'door') orderPayload.recipient_address = recipientAddress.trim();
-        else if (point) orderPayload.pickup_point_code = point.code;
       }
       if (needsAddress && shipping) {
         orderPayload.shipping = shipping;
@@ -967,6 +991,7 @@ function CheckoutForm({
           onChange={() => setDeliveryChoice('carrier')} /> {deliveryMode === 'door'
           ? 'СДЭК до двери · тестовая доставка' : 'СДЭК в пункт выдачи · тестовая доставка'}</label>}
         {shippingMethods.map(method => {
+          if (method.addressSource === 'saved_account' && merchantAddresses.length === 0) return null;
           const key = adapterChoiceKey(method);
           return <div key={key}><label><input type="radio" name="fulfillment" value={key} checked={carrier && adapterKey === key}
             disabled={!!cart.money && cart.money.currency !== method.currency}
@@ -975,7 +1000,22 @@ function CheckoutForm({
           </label></div>;
         })}
         {carrier && (adapter || cdek) && !checkingProviders && <div className="checkout-carrier">
-          {adapter ? <><label htmlFor="adapter-locality">Город или район доставки</label>
+          {merchantAdapter ? <>
+            <label htmlFor="merchant-address">Сохранённый адрес доставки</label>
+            <select id="merchant-address" value={merchantAddress?.id ?? ''} disabled={addressesLoading}
+              onChange={event => {
+                delivery.cancel();
+                setError(null);
+                setSelectedAddressId(event.target.value || null);
+              }}>
+              <option value="">Выберите сохранённый адрес</option>
+              {merchantAddresses.map(address => <option key={address.id} value={address.id}>{address.display}</option>)}
+            </select>
+            {addressesLoading && <p role="status">Загружаем адреса…</p>}
+            {!addressesLoading && merchantAddresses.length === 0 && <p role="status">
+              Сохранённый адрес недоступен. Проверьте адреса в личном кабинете или выберите другой способ доставки.
+            </p>}
+          </> : adapter ? <><label htmlFor="adapter-locality">Город или район доставки</label>
             <input id="adapter-locality" value={adapterDestination} maxLength={255} onChange={event => {
               delivery.cancel();
               setAdapterDestination(event.target.value);
@@ -995,7 +1035,8 @@ function CheckoutForm({
             {cdek?.cities.map(city => <option key={city.code} value={city.code}>{city.name}</option>)}
           </select></>}
           <div className="checkout-carrier-actions">
-            <button type="button" disabled={!canAct || (adapter ? !adapterDestination.trim() || !destination.trim() : carrierCity === null) || delivery.busy}
+            <button type="button" disabled={!canAct || (merchantAdapter ? !merchantAddress || addressesLoading
+              : adapter ? !adapterDestination.trim() || !destination.trim() : carrierCity === null) || delivery.busy}
               onClick={() => void calculateDelivery()}>
               {delivery.busy ? 'Рассчитываем доставку…' : delivery.quote ? 'Пересчитать доставку' : 'Рассчитать доставку'}
             </button>
@@ -1003,7 +1044,7 @@ function CheckoutForm({
               <button type="button" onClick={delivery.cancel}>Отменить расчёт</button>}
           </div>
           {delivery.notice && !unconfirmed && <p role="status">{delivery.notice}</p>}
-          {delivery.quote && <>
+          {delivery.quote && (!merchantAdapter || adapterTotal) && <>
             {!door && <>
               <label htmlFor="cdek-point">Пункт выдачи</label>
               <select id="cdek-point" value={delivery.point?.code ?? ''} onChange={event => delivery.setPickupCode(event.target.value)}>
@@ -1014,7 +1055,8 @@ function CheckoutForm({
               </select>
               {delivery.point && <p className="checkout-pickup-address" aria-live="polite">{delivery.point.address}</p>}
             </>}
-            <p>{adapter ? `Доставка ${delivery.quote.fee} ${delivery.quote.currency}`
+            <p>{merchantAdapter && delivery.quote.money?.minor_units === 0 ? 'Бесплатная доставка'
+              : adapter ? `Доставка ${delivery.quote.fee} ${delivery.quote.currency}`
               : `Доставка СДЭК ${formatSaleAmount(delivery.quote.fee, delivery.quote.currency)}`}</p>
             <p>Срок доставки — {formatShippingWindow(delivery.quote.min_days, delivery.quote.max_days)}</p>
           </>}
@@ -1034,7 +1076,7 @@ function CheckoutForm({
             Обновить способы доставки и оплаты
           </button>
         </div>}
-      <section className="checkout-fields">
+      {!merchantAdapter && <section className="checkout-fields">
         <div>
           <label htmlFor="checkout-name" style={{ display: 'block', fontWeight: 600 }}>{collectsRecipient ? 'ФИО получателя' : 'Имя'}</label>
           <input id="checkout-name" value={name} autoComplete={collectsRecipient ? 'off' : undefined}
@@ -1263,7 +1305,7 @@ function CheckoutForm({
             </>
           )}
         </div>}
-      </section>
+      </section>}
       <form onSubmit={submit}>
         {carrier && adapter && delivery.quote && (adapterTotal
           ? <p>Итого с доставкой {formatMoney(adapterTotal)}</p>
