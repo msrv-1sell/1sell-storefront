@@ -3,19 +3,21 @@ import { buyerBearer } from '../../../../../../lib/server/buyer-proxy'
 import { adapterUrl } from '../../../../../../lib/server/checkout-adapters'
 import { guestOrderSessionHeader, readGuestOrderSession, validOrderId } from '../../../../../../lib/server/guest-order-session'
 import { withStore } from '../../../../../../lib/server/store-api'
+import { readCoreFiscalRecord } from '../../../../../../lib/order-fiscal-documents'
 
 export const config = { api: { bodyParser: { sizeLimit: '4kb' } } }
 
 export default withStore(async (req, res, store) => {
   const { id } = req.query
   const view = Array.isArray(req.query.view) ? req.query.view.join('/') : undefined
-  if (!store.hostname || !validOrderId(id) || (view !== 'payment' && view !== 'shipments' && view !== 'payment/cancel')) {
+  if (!store.hostname || !validOrderId(id) ||
+      (view !== 'payment' && view !== 'shipments' && view !== 'payment/cancel' && view !== 'fiscal-documents')) {
     return res.status(404).end()
   }
   const start = view === 'payment' && req.method === 'POST'
   const cancel = view === 'payment/cancel' && req.method === 'POST'
   if (!(req.method === 'GET' && view !== 'payment/cancel') && !start && !cancel) {
-    res.setHeader('Allow', view === 'payment' ? 'GET, POST' : view === 'shipments' ? 'GET' : 'POST')
+    res.setHeader('Allow', view === 'payment' ? 'GET, POST' : view === 'payment/cancel' ? 'POST' : 'GET')
     return res.status(405).end()
   }
   if ((start || cancel) && req.headers['x-requested-with'] !== 'storefront') return res.status(403).end()
@@ -69,6 +71,11 @@ export default withStore(async (req, res, store) => {
       return res.status(response.status).json({ error: 'order_details_unavailable' })
     }
     const data: unknown = await response.json()
+    if (view === 'fiscal-documents') {
+      const record = readCoreFiscalRecord(data)
+      if (record.order_id !== id) return res.status(502).end()
+      return res.json(record)
+    }
     if (view === 'shipments') {
       const value = adapterShipments.parse(data)
       if (value.shipments.some(shipment => shipment.order_id !== id)) return res.status(502).end()
