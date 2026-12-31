@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test'
 
 export default defineConfig({
   testDir: './tests/e2e',
-  testMatch: ['checkout-fiscal-documents.spec.ts', 'checkout-adapters.spec.ts', 'checkout-merchant-delivery.spec.ts', 'checkout-providers.spec.ts',
+  testMatch: ['checkout-rub-adapters.spec.ts', 'checkout-fiscal-documents.spec.ts', 'checkout-adapters.spec.ts', 'checkout-merchant-delivery.spec.ts', 'checkout-providers.spec.ts',
     'storefront-layout.spec.ts', 'storefront-appearance-refresh.spec.ts'],
   workers: 1,
   use: {

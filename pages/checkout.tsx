@@ -571,8 +571,10 @@ function CheckoutForm({
     }
   }
 
+  const quotePriceChangedMessage = 'Цены изменились. Рассчитайте доставку заново и проверьте новую сумму перед оформлением.';
+
   async function calculateDelivery() {
-    if (merchantAdapter) setError(null);
+    setError(previous => merchantAdapter || previous === quotePriceChangedMessage ? null : previous);
     const status = await delivery.calculate(adapter ? { current: cart.money, refresh: refreshCart } : undefined);
     if (merchantAdapter && status === 404) await loadAddresses();
     if (status === 409 || status === 422) await refreshCheckoutProviders();
@@ -619,7 +621,8 @@ function CheckoutForm({
     } else if (adapter && error instanceof ApiResponseError && error.status === 409 && error.code === quotePriceChanged) {
       setUnconfirmed(undefined);
       orderAttempt.current = null;
-      delivery.invalidate('Цены изменились. Рассчитайте доставку заново и проверьте новую сумму перед оформлением.');
+      delivery.cancel();
+      setError(quotePriceChangedMessage);
       await refreshCart();
     } else if (merchantAdapter && error instanceof ApiResponseError && error.status === 409 &&
         error.code === quoteAddressChanged) {
